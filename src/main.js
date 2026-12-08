@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
 const { Readable } = require('stream');
-const { Library } = require('./library');
+const { Library, kindOf } = require('./library');
 const { Vault } = require('./vault');
 const { DeviceWatcher, listPhone, copyFromPhone } = require('./devices');
 const { Smart } = require('./smart');
@@ -300,8 +300,84 @@ const idList = (ids) => Array.isArray(ids) ? ids.filter(i => typeof i === 'strin
 // Files on cards and USB drives are always copied, never moved, so the camera keeps its copy.
 const isRemovable = (p) => !!p && devices.devices.some(d => d.kind === 'drive' && p.toUpperCase().startsWith(d.path.toUpperCase())); // scan token -> { kind, device, files }
 
+// ---- "Add to Lightbox" from Explorer, and drag and drop: both end up here
+
+// Photos, videos and folders. Folders are searched for photos and videos. `move` is "Keep one
+// copy", but a card or USB drive is never emptied, so one file from a drive means copy them all.
+async function importExternal(paths, { label, move }) {
+  if (!lib) throw new Error('The library isn’t open.');
+  if (busy) throw new Error('An import is already running.');
+  const files = new Set();
+  // Never import the library's own files. Right-clicking a folder that holds the library (like
+  // Pictures) would find them all, call them copies, and with "Keep one copy" bin the originals.
+  const inLibrary = (f) => (path.resolve(f) + path.sep).toLowerCase().startsWith(path.resolve(lib.root).toLowerCase() + path.sep);
+  for (const p of paths) {
+    const st = await fsp.stat(p).catch(() => null);
+    if (!st) continue;
+    if (st.isDirectory()) { for (const f of await lib.scanSource(p)) if (!inLibrary(f.path)) files.add(f.path); }
+    else if (!inLibrary(p)) files.add(p);
+  }
+  const list = [...files];
+  if (!list.length) return { total: 0, added: 0, skipped: 0, failed: 0, ids: [] };
+  busy = new AbortController();
+  try { return await lib.importFiles(list, { label, move: !!move && !list.some(isRemovable), signal: busy.signal }); } finally { busy = null; backups.schedule(); }
+}
+
+// Explorer runs `Lightbox.exe --add "<path>"`, once per selected file when it starts a process
+// for each. Returns the paths after the first --add that exist and are a folder or a photo or
+// video. Electron adds its own switches and, in development, the app folder before --add.
+function pathsFromArgv(argv, cwd = process.cwd()) {
+  const at = argv.indexOf('--add');
+  if (at < 0) return [];
+  const out = [];
+  const appDir = path.resolve(app.getAppPath()).toLowerCase();
+  for (const a of argv.slice(at + 1)) {
+    if (!a || a.startsWith('--') || a === '.') continue;
+    const p = path.resolve(cwd, a);
+    if (p.toLowerCase() === appDir) continue; // Electron's own app folder argument, in development
+    let st;
+    try { st = fs.statSync(p); } catch { continue; }
+    if (st.isDirectory() || (st.isFile() && kindOf(p))) out.push(p);
+  }
+  return out;
+}
+
+// Paths from several launches arrive over a moment, so they're gathered for 700 ms and imported
+// together. They also wait for an import that's running, for the library to be open, and for
+// the window to have its snapshot of it, so nothing is lost on a first start or a failed open.
+const pendingAdd = new Set();
+let addTimer = null;
+let rendererReady = false; // the window has fetched the library, so it will see what's added
+
+function queueAdd(paths) {
+  if (!paths.length) return;
+  for (const p of paths) pendingAdd.add(p);
+  clearTimeout(addTimer);
+  addTimer = setTimeout(runPending, 700);
+}
+
+async function runPending() {
+  addTimer = null;
+  if (!pendingAdd.size || !lib || !rendererReady) return; // held. kickPending() tries again when ready
+  if (busy) { addTimer = setTimeout(runPending, 500); return; }
+  const paths = [...pendingAdd];
+  pendingAdd.clear();
+  try {
+    send('import:done', await importExternal(paths, { label: 'Added from Explorer', move: config.moveImports !== false }));
+  } catch (e) {
+    logError('add from Explorer', e);
+    send('import:done', { error: e.message });
+  }
+}
+
+// A little after the window has the library, so items added right away aren't missed.
+function kickPending() {
+  if (pendingAdd.size && !addTimer) addTimer = setTimeout(runPending, 800);
+}
+
 function ipc() {
   ipcMain.handle('lib:get', () => {
+    if (lib) { rendererReady = true; kickPending(); }
     if (!lib) return { error: libError || { message: 'The library isn’t open.' }, items: [], albums: [], devices: devices.devices };
     return { ...lib.snapshot(), devices: devices.devices, importing: lib.importing, damaged: lib.damaged || null, configBroken };
   });
@@ -309,6 +385,8 @@ function ipc() {
   ipcMain.handle('library:retry', async () => {
     await openLibrary(process.env.LIGHTBOX_LIBRARY || config.libraryPath);
     backups.schedule();
+    rendererReady = true;
+    kickPending();
     return lib.snapshot();
   });
   ipcMain.handle('lib:update', (_, ids, patch) => {
@@ -432,18 +510,7 @@ function ipc() {
     }
   });
 
-  ipcMain.handle('import:paths', async (_, paths, move) => {
-    if (busy) throw new Error('An import is already running.');
-    const files = [];
-    for (const p of paths) {
-      const st = await fsp.stat(p).catch(() => null);
-      if (!st) continue;
-      if (st.isDirectory()) files.push(...(await lib.scanSource(p)).map(f => f.path));
-      else files.push(p);
-    }
-    busy = new AbortController();
-    try { return await lib.importFiles(files, { label: 'Dropped files', move: !!move && !isRemovable(files[0]), signal: busy.signal }); } finally { busy = null; backups.schedule(); }
-  });
+  ipcMain.handle('import:paths', (_, paths, move) => importExternal(paths, { label: 'Dropped files', move }));
 
   ipcMain.handle('import:cancel', () => busy?.abort());
   ipcMain.handle('import:eject', async (_, letter) => {
@@ -504,6 +571,8 @@ function ipc() {
     configBroken = null;
     saveConfig();
     backups.schedule();
+    rendererReady = true;
+    kickPending();
     return lib.snapshot();
   });
   ipcMain.handle('library:reveal', () => shell.openPath(lib.root));
@@ -520,7 +589,12 @@ function ipc() {
   ipcMain.handle('settings:set', (_, patch) => { if ('moveImports' in patch) config.moveImports = !!patch.moveImports; saveConfig(); });
 }
 
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+// Explorer's "Add to Lightbox" and "Send to" start Lightbox again with --add. This copy keeps
+// running, so the files go to it.
+app.on('second-instance', (_, argv, cwd) => {
+  queueAdd(pathsFromArgv(argv, cwd));
+  if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+});
 
 app.whenReady().then(async () => {
   loadConfig();
@@ -529,6 +603,7 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_, perm, cb) => cb(perm === 'fullscreen'));
   session.defaultSession.setPermissionCheckHandler((_, perm) => perm === 'fullscreen');
   backups = new Backups(config, saveConfig);
+  queueAdd(pathsFromArgv(process.argv));
   // A window always opens. If the library can't, the window says why and how to fix it.
   if (configBroken) {
     libError = { kind: 'config', message: 'Lightbox couldn’t read its settings file, so it doesn’t know where your library is.', copy: configBroken.copy || null };

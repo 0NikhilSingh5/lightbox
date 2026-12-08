@@ -80,6 +80,7 @@ Needs Windows 10 or 11, 64-bit. Smart search is off until you turn it on in Sett
 
 ## Everything it does
 
+- **Add from Explorer.** Right-click photos, videos or a folder and choose **Add to Lightbox**. On Windows 11 it's under **Show more options**. **Send to › Lightbox** does the same and handles big selections. It works whether Lightbox is open or not.
 - **Browse by date.** Years, Months and All Photos, newest at the bottom.
 - **Date and time filter.** Today, 7 days, This month, This year, or any from/to range down to the minute. Photos or videos only.
 - **Formats.** JPEG, PNG, HEIC, RAW, GIF, WebP and most video formats, using the codecs Windows already has.
