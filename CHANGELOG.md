@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Right-click photos, videos or a folder in Explorer and choose Add to Lightbox, or use Send to.
+- Watched folders: pick folders like Downloads and Lightbox offers to add new photos that land there.
 
 ## 0.1.1
 

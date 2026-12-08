@@ -793,13 +793,14 @@ function confirmBox(title, text, okLabel) {
   });
 }
 
-function toast(text, actionLabel, run, ms = 4500) {
+function toast(text, actionLabel, run, ms = 4500, secondLabel, runSecond) {
   const el = document.createElement('div');
   el.className = 'toast';
-  el.innerHTML = `<span>${esc(text)}</span>${actionLabel ? `<button class="btn">${esc(actionLabel)}</button>` : ''}`;
+  el.innerHTML = `<span>${esc(text)}</span>${actionLabel ? `<button class="btn">${esc(actionLabel)}</button>` : ''}${secondLabel ? `<button class="btn">${esc(secondLabel)}</button>` : ''}`;
   $('#toasts').appendChild(el);
   const bye = () => { el.classList.add('bye'); setTimeout(() => el.remove(), 220); };
   if (actionLabel) el.querySelector('button').onclick = () => { run(); bye(); };
+  if (secondLabel) el.querySelectorAll('button')[1].onclick = () => { runSecond?.(); bye(); };
   let timer = ms ? setTimeout(bye, ms) : null;
   return { done(t) { el.querySelector('span').textContent = t; clearTimeout(timer); timer = setTimeout(bye, 4000); }, close: bye };
 }
@@ -1174,6 +1175,23 @@ addEventListener('drop', async e => {
   } catch (err) { toast('Import failed: ' + errText(err)); }
 });
 
+// New photos found in watched folders. One toast at a time: a newer one replaces the open one.
+let watchToast = null;
+window.lb.onWatchFound(({ files, byDir }) => {
+  const dirs = Object.keys(byDir);
+  if (!files.length) return;
+  watchToast?.close();
+  const n = files.length;
+  const where = dirs.length === 1 ? dirs[0].split(/[\\/]/).filter(Boolean).pop() || dirs[0] : `${dirs.length} folders`;
+  const t = toast(`${n} new ${n === 1 ? 'photo' : 'photos'} in ${where}`, 'Add', async () => {
+    try {
+      const r = await window.lb.watchImport(files);
+      toast(`Imported ${r.added} item${r.added === 1 ? '' : 's'}${r.skipped ? ` · ${r.skipped} already there` : ''}`, r.added ? 'Show' : null, () => setView('recent'), 6000);
+    } catch (err) { toast('Import failed: ' + errText(err)); }
+  }, 0, 'Not now', () => window.lb.watchDismiss(dirs));
+  watchToast = t;
+});
+
 // ---------------------------------------------------------------- video thumbnails Windows can't make
 
 const vtQueue = [];
@@ -1433,6 +1451,7 @@ const SECTIONS = [
   ['appearance', 'Appearance', 'appearance'],
   ['smart', 'Smart search', 'search'],
   ['backups', 'Backups', 'backup'],
+  ['watch', 'Watched folders', 'folder'],
   ['hidden', 'Hidden', 'lock'],
   ['updates', 'Updates', 'download'],
   ['shortcuts', 'Shortcuts', 'keyboard'],
@@ -1468,6 +1487,9 @@ function settingsPane(id, st, theme) {
   if (id === 'backups') return card(
     row('Backups', 'A second copy on another drive. It updates by itself whenever the drive is plugged in.', '<button class="btn primary" data-s="bk-add">Add Backup…</button>'),
   ) + '<div id="bk-list"></div>';
+  if (id === 'watch') return card(
+    row('Watched folders', 'Lightbox keeps an eye on these folders and offers to add new photos and videos. It never adds anything without asking.', '<button class="btn primary" data-s="watch-add">Add Folder…</button>'),
+  ) + '<div id="watch-list"></div>';
   if (id === 'hidden') return card(
     row('Hidden', S.vault.exists ? (S.vault.unlocked ? 'Unlocked. Locks after 5 minutes idle or when minimised.' : 'Locked.') : 'No password yet. You’ll set one the first time you hide something.',
       `<div class="st-btns">${S.vault.exists ? '<button class="btn" data-s="pw">Change Password…</button>' : ''}${S.vault.unlocked ? '<button class="btn" data-s="lock">Lock</button>' : ''}</div>`),
@@ -1504,6 +1526,7 @@ async function openSettings(section) {
     $('#st-pane').innerHTML = settingsPane(sid, st, theme);
     $('.st-main', box).scrollTop = 0;
     if (sid === 'backups') renderBackupList();
+    if (sid === 'watch') renderWatchList();
   };
   show(cur);
   $('[data-cancel]', box).onclick = closeModal;
@@ -1542,6 +1565,15 @@ async function openSettings(section) {
       if (!on) { S.sem = null; S.cleanup = null; updateCleanupCount(); render({ scroll: 'keep', keepSel: true }); }
     }
     if (s === 'bk-add') addBackup();
+    if (s === 'watch-add') {
+      const dir = await window.lb.pickFolder();
+      if (dir) await addWatch(dir);
+    }
+    const wt = e.target.closest('[data-wt]');
+    if (wt) {
+      if (wt.dataset.wt === 'downloads') await addWatch(wt.dataset.dir);
+      if (wt.dataset.wt === 'remove') { await window.lb.watchRemove(wt.closest('.bk').dataset.dir); renderWatchList(); }
+    }
     const bk = e.target.closest('[data-bk]');
     if (bk) {
       const id = bk.closest('.bk').dataset.id;
@@ -1572,6 +1604,25 @@ const KIND = {
 function shortPath(p) {
   const parts = p.split(/[\\/]/).filter(Boolean);
   return parts.length <= 3 ? p : [parts[0], '…', ...parts.slice(-2)].join('\\');
+}
+
+async function addWatch(dir) {
+  try { await window.lb.watchAdd(dir); } catch (err) { toast(errText(err)); }
+  renderWatchList();
+}
+
+async function renderWatchList() {
+  const { folders, downloads } = await window.lb.watchList();
+  const el = $('#watch-list');
+  if (!el) return;
+  const rows = folders.map(w => `<div class="bk" data-dir="${esc(w.dir)}">${icon('folder')}
+      <div class="t"><b>${esc(w.dir.split(/[\\/]/).filter(Boolean).pop() || w.dir)}</b><small title="${esc(w.dir)}">${esc(shortPath(w.dir))}</small>${w.ok ? '' : '<small>Can’t find this folder right now. It’s picked up again when it’s back.</small>'}</div>
+      <button class="icon-btn" data-wt="remove" title="Stop watching this folder">${icon('x')}</button></div>`).join('');
+  const hasDownloads = folders.some(w => w.dir.toLowerCase() === downloads.toLowerCase());
+  const suggest = hasDownloads ? '' : `<div class="bk" data-dir="">${icon('download')}
+      <div class="t"><b>Downloads</b><small title="${esc(downloads)}">${esc(shortPath(downloads))}</small></div>
+      <button class="btn" data-wt="downloads" data-dir="${esc(downloads)}">Add Downloads</button></div>`;
+  el.innerHTML = rows + suggest || '';
 }
 
 function renderBackupList() {

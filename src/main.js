@@ -9,6 +9,7 @@ const { DeviceWatcher, listPhone, copyFromPhone } = require('./devices');
 const { Smart } = require('./smart');
 const { Backups } = require('./backup');
 const { Updates } = require('./updates');
+const { Watcher } = require('./watch');
 
 app.setAppUserModelId('app.lightbox.photos');
 if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'Lightbox Dev'));
@@ -29,6 +30,7 @@ let lib = null;
 let vault = null;
 let smart = null;
 let backups = null;
+let watcher = null;
 let busy = null; // AbortController of the running import
 let quitting = false;
 const devices = new DeviceWatcher();
@@ -66,6 +68,7 @@ function loadConfig() {
   // Off until the person turns it on: it downloads about 290 MB the first time.
   if (config.smartSearch === undefined) config.smartSearch = false;
   if (!Array.isArray(config.backups)) config.backups = [];
+  config.watch = Array.isArray(config.watch) ? config.watch.filter(w => w && typeof w.dir === 'string').map(w => ({ dir: w.dir, since: +w.since || Date.now() })) : [];
 }
 function saveConfig() {
   if (configBroken) return;
@@ -100,6 +103,7 @@ async function openLibrary(root) {
   lib = next;
   libError = null;
   backups?.setLibrary(lib);
+  if (watcher) { watcher.setLibrary(lib); watcher.start(); }
   smart = new Smart(lib, path.join(app.getPath('userData'), 'models'));
   smart.on('status', st => send('smart:status', st));
   if (config.smartSearch) smart.start();
@@ -512,6 +516,31 @@ function ipc() {
 
   ipcMain.handle('import:paths', (_, paths, move) => importExternal(paths, { label: 'Dropped files', move }));
 
+  // Watched folders: the list lives in config.watch, the Watcher only offers, and this imports what the person says yes to.
+  const sameDir = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  const inWatched = (p) => config.watch.some(w => path.resolve(p).toLowerCase().startsWith(path.resolve(w.dir).toLowerCase() + path.sep));
+  ipcMain.handle('watch:list', () => ({
+    folders: config.watch.map(w => ({ ...w, ok: fs.existsSync(w.dir) })),
+    downloads: app.getPath('downloads'),
+  }));
+  ipcMain.handle('watch:add', (_, dir) => {
+    if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw new Error('That isn’t a folder.');
+    if (lib) {
+      const rel = path.relative(lib.root, dir);
+      if (!rel || (!rel.startsWith('..') && !path.isAbsolute(rel))) throw new Error('That folder is inside your library.');
+    }
+    if (config.watch.some(w => sameDir(w.dir, dir))) throw new Error('Already watching that folder.');
+    watcher.add(dir);
+  });
+  ipcMain.handle('watch:remove', (_, dir) => { const w = typeof dir === 'string' && config.watch.find(x => sameDir(x.dir, dir)); if (w) watcher.remove(w.dir); });
+  ipcMain.handle('watch:import', async (_, paths) => {
+    if (busy) throw new Error('An import is already running.');
+    const files = (Array.isArray(paths) ? paths : []).filter(p => typeof p === 'string' && inWatched(p));
+    busy = new AbortController();
+    try { return await lib.importFiles(files, { label: 'Watched folders', move: config.moveImports !== false && !isRemovable(files[0]), signal: busy.signal }); } finally { busy = null; watcher.answered(files); backups.schedule(); }
+  });
+  ipcMain.handle('watch:dismiss', (_, dirs) => watcher.mark((Array.isArray(dirs) ? dirs : []).filter(d => typeof d === 'string')));
+
   ipcMain.handle('import:cancel', () => busy?.abort());
   ipcMain.handle('import:eject', async (_, letter) => {
     // Same as "Eject" in Explorer's right-click menu.
@@ -616,13 +645,16 @@ app.whenReady().then(async () => {
         : 'Lightbox couldn’t open your library: ' + e.message };
     }
   }
+  watcher = new Watcher(config, saveConfig, lib);
+  watcher.on('found', p => send('watch:found', p));
+  if (lib) watcher.start();
   backups.on('list', list => send('backup:list', list));
   backups.on('progress', p => send('backup:progress', p));
   backups.on('done', r => send('backup:done', r));
   if (lib) backups.schedule(15000);
   protocol.handle('lb', req => handle(req).catch(e => new Response(String(e.message), { status: 500 })));
   ipc();
-  devices.on('change', list => { send('devices', list); if (lib && (backups.locate() || list.length)) backups.schedule(8000); });
+  devices.on('change', list => { send('devices', list); watcher?.retry(); if (lib && (backups.locate() || list.length)) backups.schedule(8000); });
   devices.start();
   createWindow();
   updates.on('ready', v => send('update:ready', v));
@@ -630,4 +662,4 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { devices.stop(); busy?.abort(); backups?.cancel(); smart?.stop(); lib?.abortCopy(); lib?.flushSync(); });
+app.on('before-quit', () => { devices.stop(); watcher?.stop(); busy?.abort(); backups?.cancel(); smart?.stop(); lib?.abortCopy(); lib?.flushSync(); });

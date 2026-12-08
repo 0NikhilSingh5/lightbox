@@ -40,7 +40,8 @@ export const TOPICS = [
     <p><b>A folder on this PC</b>: click <b>From a folder…</b> or press <kbd>Ctrl+I</kbd>.</p>
     <p><b>Drag and drop</b>: drop photos or videos anywhere on the window.</p>
     <p><b>From Explorer</b>: right-click photos, videos or a folder and choose <b>Add to Lightbox</b>. On Windows 11 it’s under <b>Show more options</b>. <b>Send to › Lightbox</b> works too, even for a big selection. Lightbox opens if it isn’t already.</p>
-    <p>Photos you already have are skipped, so it’s fine to import the same card again.</p>`],
+    <p>Photos you already have are skipped, so it’s fine to import the same card again.</p>
+    <p><b>Watched folders.</b> In Settings, pick folders like Downloads. When new photos or videos land there, Lightbox asks if you want to add them. It never adds anything on its own.</p>`],
   ['browse', 'Years, Months and All Photos', `
     <p>Use the buttons at the top to switch views. Newest photos are at the bottom, like on a phone.</p>
     <ul><li><b>Years</b> shows one big picture per year. Click it to jump in.</li>

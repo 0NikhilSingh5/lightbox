@@ -44,6 +44,8 @@
 .st-seg { flex: none; }
 .st-seg button { min-width: 64px; }
 #st-pane .bk { background: var(--bg-3); border: .5px solid var(--line); }
+#watch-list .bk .t b, #watch-list .bk .t small { display: block; }
+#watch-list .bk .t small { color: var(--fg-2); font-size: 12px; margin-top: 1px; }
 #st-pane #bk-list > small.p { margin: 4px 2px !important; }
 
 /* Shortcuts table */
