@@ -53,6 +53,7 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Lightbox",
+      "include": "build/installer.nsh",
       "artifactName": "Lightbox-Setup-${version}.${ext}"
     },
     "asar": false,

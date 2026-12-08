@@ -46,6 +46,14 @@ jobs:
       - run: npx electron-builder --win --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # A copy with no version in its name, so one link always downloads the newest installer:
+      # https://github.com/0NikhilSingh5/lightbox/releases/latest/download/Lightbox-Setup.exe
+      # Installed copies don't use it. They update from latest.yml and the versioned file.
+      - run: |
+          cp "release/Lightbox-Setup-${TAG#v}.exe" release/Lightbox-Setup.exe
+          gh release upload "$TAG" release/Lightbox-Setup.exe --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # Publish only once latest.yml, which installed copies update from, is on the draft.
       - run: |
           assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
