@@ -162,11 +162,24 @@ class Smart extends EventEmitter {
     await this.persist();
   }
 
-  call(msg) {
+  // Every call has a deadline, so one stuck image can't stall indexing forever. The first call
+  // loads the model, which can take a while on a slow disk, so it gets longer.
+  call(msg, ms = this.loadedOnce ? 120000 : 600000) {
     if (!this.worker) return Promise.reject(new Error('stopped'));
     const n = ++this.n;
     return new Promise((resolve, reject) => {
-      this.calls.set(n, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (!this.calls.delete(n)) return;
+        reject(new Error('timed out'));
+        // The worker may be wedged. Start it fresh next time it's needed.
+        const w = this.worker;
+        this.worker = null;
+        w?.terminate().catch(() => {});
+      }, ms);
+      this.calls.set(n, {
+        resolve: v => { clearTimeout(timer); this.loadedOnce = true; resolve(v); },
+        reject: e => { clearTimeout(timer); reject(e); },
+      });
       this.worker.postMessage({ ...msg, n });
     });
   }
@@ -243,7 +256,13 @@ class Smart extends EventEmitter {
           if (file) jobs.push({ id: it.id, file }); else this.failed.add(it.id);
         }
         if (!jobs.length) continue;
-        const res = await this.call({ cmd: 'images', jobs });
+        let res;
+        try { res = await this.call({ cmd: 'images', jobs }); } catch (e) {
+          // A batch that hangs is skipped, not retried forever. The worker restarts on the next one.
+          if (e.message !== 'timed out') throw e;
+          for (const j of jobs) this.failed.add(j.id);
+          continue;
+        }
         const fresh = [];
         for (const r of res) {
           if (r.failed || !this.lib.byId.has(r.id)) { this.failed.add(r.id); continue; }

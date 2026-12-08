@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.1
+
+Safer and steadier. If you already have 0.1.0, this arrives on its own.
+
+- The window always opens, even if the library can't be found, with a way to look for it again.
+- A broken settings file is kept as a copy instead of being saved over.
+- Imports are written as a temporary file first, so a cut-off import never leaves half a photo.
+- If the Recycle Bin won't take a file, Lightbox asks before deleting it for good.
+- Changing the Hidden password can't be left half-done, even if the PC turns off midway.
+- New Hidden passwords need 8 characters, and wrong guesses get slower.
+- Unhidden photos go back into their albums.
+- Smart search is now off until you turn it on, so nothing downloads without asking.
+- Smaller fixes to progress bars and Clean Up refreshing.
+- New website: lightbox.codenickk.com
+
 ## 0.1.0
 
 The first version.

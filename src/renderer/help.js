@@ -55,8 +55,8 @@ export const TOPICS = [
     <li>Type in the box to search.</li></ul>`],
   ['smart', 'Smart search', `
     <p>Type what’s in a photo, like “beach”, “dog” or “birthday cake”, and Lightbox finds it. No tags needed.</p>
-    <p>It runs on this PC, using the graphics card when it can. Nothing is uploaded. The first time, it downloads a model of about 290 MB and then looks through your photos once.</p>
-    <p>Turn it on or off in <b>Settings › Smart search</b>.</p>`],
+    <p>It runs on this PC, using the graphics card when it can. Nothing is uploaded.</p>
+    <p>It’s off to start with. Turn it on in <b>Settings › Smart search</b>. It then downloads a model of about 290 MB, once, and looks through your photos.</p>`],
   ['cleanup', 'Clean Up', `
     <p>Clean Up finds copies of the same photo, even resized or re-saved ones, and bursts of near-identical shots.</p>
     <p>For each group it suggests the best one to keep: the sharpest shot or the biggest copy. Have a look, change the pick if you like, and remove the rest.</p>

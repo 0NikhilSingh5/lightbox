@@ -7,7 +7,11 @@ Open it and your photos are there. No folders to dig through.</p>
 
 <p align="center"><img src="docs/demo.gif" alt="Lightbox: browsing by year and month, opening a photo, smart search, Clean Up, settings"></p>
 
-<p align="center"><a href="https://0nikhilsingh5.github.io/lightbox/"><b>Website</b></a> · <a href="docs/lightbox-demo.mp4">Watch the full video (1 min)</a> · <a href="../../releases/latest">Download for Windows</a></p>
+<p align="center">
+  <a href="../../releases/latest"><img src="docs/icons/download.png" height="40" alt="Download for Windows"></a>&nbsp;
+  <a href="https://lightbox.codenickk.com/"><img src="docs/icons/website.png" height="40" alt="Website"></a>&nbsp;
+  <a href="docs/lightbox-demo.mp4"><img src="docs/icons/video.png" height="40" alt="Watch the video, 1 min"></a>
+</p>
 
 ## Why I built it
 
@@ -72,7 +76,7 @@ Windows may say the app is unrecognised because it isn't code-signed yet. Click 
 
 Lightbox updates itself. When a new version is out you get a Windows notification, and it installs next time you open the app.
 
-Needs Windows 10 or 11, 64-bit. Smart search uses any DirectX 12 graphics card, or the processor if there isn't one. The first time, it downloads its model (about 290 MB) from Hugging Face.
+Needs Windows 10 or 11, 64-bit. Smart search is off until you turn it on in Settings. Then it downloads its model (about 290 MB) from Hugging Face once, and uses any DirectX 12 graphics card, or the processor if there isn't one.
 
 ## Everything it does
 

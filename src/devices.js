@@ -175,9 +175,10 @@ foreach ($file in $files) {
 function psq(s) { return "'" + String(s).replace(/'/g, "''") + "'"; }
 
 class DeviceWatcher extends EventEmitter {
-  constructor() { super(); this.devices = []; }
+  constructor() { super(); this.devices = []; this.retry = 5000; }
   start() {
     if (this.proc) return;
+    const began = Date.now();
     const { ps, done } = runPs(WATCH, line => {
       try { this.devices = JSON.parse(line) || []; this.emit('change', this.devices); } catch { }
     });
@@ -185,7 +186,10 @@ class DeviceWatcher extends EventEmitter {
     done.catch(() => {}).finally(() => {
       if (this.proc !== ps) return;
       this.proc = null;
-      if (!this.stopped) setTimeout(() => this.start(), 5000);
+      // If PowerShell keeps failing (blocked by policy, broken COM), wait longer each time, up
+      // to 10 minutes, instead of starting it every 5 seconds forever.
+      this.retry = Date.now() - began > 60000 ? 5000 : Math.min(this.retry * 2, 600000);
+      if (!this.stopped) setTimeout(() => this.start(), this.retry);
     });
   }
   stop() { this.stopped = true; this.proc?.kill(); this.proc = null; }

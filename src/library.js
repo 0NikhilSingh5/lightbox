@@ -135,6 +135,11 @@ class Library extends EventEmitter {
     this.thumbPool = pool(4);
     this.importing = null;
     this.saveTimer = null;
+    this.writes = Promise.resolve(); // index writes, one after another
+    this.gen = 0;                    // bumped for every write, so an older one never lands last
+    this.committed = 0;
+    this.partFile = null;            // the file being copied in right now, if any
+    this.damaged = null;             // where a library.json that couldn't be read was kept
   }
 
   async open() {
@@ -144,26 +149,33 @@ class Library extends EventEmitter {
     await fsp.mkdir(path.join(this.root, 'database'), { recursive: true });
     await fsp.mkdir(path.join(this.cache, 'previews'), { recursive: true });
     try {
-      this.db = JSON.parse(await fsp.readFile(this.dbFile, 'utf8'));
+      const db = JSON.parse((await fsp.readFile(this.dbFile, 'utf8')).replace(/^\uFEFF/, ''));
+      if (!db || typeof db !== 'object' || !Array.isArray(db.items)) throw new Error('not a library index');
+      if (!Array.isArray(db.albums)) db.albums = [];
+      db.items = db.items.filter(i => i && typeof i.id === 'string' && typeof i.file === 'string');
+      for (const a of db.albums) if (!Array.isArray(a.items)) a.items = [];
+      this.db = db;
     } catch (e) {
       if (e.code !== 'ENOENT') {
-        // Keep a broken index instead of overwriting it with an empty one.
-        await fsp.copyFile(this.dbFile, this.dbFile + '.broken-' + Date.now()).catch(() => {});
+        // Keep a broken index instead of overwriting it with an empty one, and say so.
+        this.damaged = this.dbFile + '.broken-' + Date.now();
+        await fsp.copyFile(this.dbFile, this.damaged).catch(() => { this.damaged = this.dbFile; });
       }
       this.db = { version: 1, items: [], albums: [] };
     }
     this.byId = new Map(this.db.items.map(i => [i.id, i]));
     this.hashes = new Set(this.db.items.map(i => i.hash));
     this.known = new Set(this.db.items.map(i => keyOf(i.name, i.size)));
-    this.db.hiddenHashes ||= [];
-    this.db.cleanupKept ||= [];
+    if (!Array.isArray(this.db.hiddenHashes)) this.db.hiddenHashes = [];
+    if (!Array.isArray(this.db.cleanupKept)) this.db.cleanupKept = [];
     for (const h of this.db.hiddenHashes) this.hashes.add(h);
-    if (!fs.existsSync(this.dbFile)) await this.flush();
+    if (!fs.existsSync(this.dbFile) || this.damaged) await this.flush();
     if (fresh || !fs.existsSync(path.join(this.root, 'desktop.ini'))) await this.packageFolder().catch(() => {});
     // Empty out Recently Deleted after 30 days, like a phone does.
     const cutoff = Date.now() - TRASH_DAYS * 86400000;
     const old = this.db.items.filter(i => i.deleted && i.deleted < cutoff).map(i => i.id);
-    if (old.length) await this.purge(old);
+    // If the Recycle Bin won't take some, they stay in Recently Deleted and get tried again next time.
+    if (old.length) await this.purge(old).catch(() => {});
     fsp.rm(path.join(this.cache, 'staging'), { recursive: true, force: true }).catch(() => {});
   }
 
@@ -184,31 +196,54 @@ class Library extends EventEmitter {
     await run(['+r', this.root]);
   }
 
+  // Writes are batched: every 400 ms normally, every 3 s while an import is adding files.
   save() {
     clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => this.flush(), 400);
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.flush().catch(() => {}); }, this.importing ? 3000 : 400);
   }
 
-  async flush() {
+  // One write at a time, each through its own temp file. A write that finishes after a newer one
+  // (only possible against flushSync at quit) is dropped instead of putting old data back.
+  flush() {
     clearTimeout(this.saveTimer);
-    const tmp = this.dbFile + '.tmp';
-    await fsp.writeFile(tmp, JSON.stringify(this.db));
-    await fsp.rename(tmp, this.dbFile);
+    this.saveTimer = null;
+    const run = async () => {
+      const gen = ++this.gen;
+      const tmp = `${this.dbFile}.${gen}.tmp`;
+      await fsp.writeFile(tmp, JSON.stringify(this.db));
+      if (gen < this.committed) return fsp.rm(tmp, { force: true });
+      await fsp.rename(tmp, this.dbFile);
+      this.committed = gen;
+    };
+    this.writes = this.writes.then(run, run);
+    return this.writes;
   }
 
   flushSync() {
     if (!this.saveTimer) return;
     clearTimeout(this.saveTimer);
-    fs.writeFileSync(this.dbFile + '.tmp', JSON.stringify(this.db));
-    fs.renameSync(this.dbFile + '.tmp', this.dbFile);
+    this.saveTimer = null;
+    const gen = ++this.gen;
+    const tmp = `${this.dbFile}.${gen}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.db));
+    fs.renameSync(tmp, this.dbFile);
+    this.committed = gen;
+  }
+
+  // At quit: don't leave a half-copied file behind.
+  abortCopy() {
+    if (this.partFile) { try { fs.rmSync(this.partFile, { force: true }); } catch { /* gone */ } }
   }
 
   snapshot() {
     return { root: this.root, items: this.db.items, albums: this.db.albums };
   }
 
+  // library.json is a plain file anyone can edit, so a path in it must stay inside the library.
   originalPath(item) {
-    return path.join(this.root, item.file);
+    const p = path.resolve(this.root, item.file);
+    if (!p.startsWith(path.resolve(this.root) + path.sep)) throw new Error('That file is outside the library.');
+    return p;
   }
 
   thumbFile(id) {
@@ -283,7 +318,10 @@ class Library extends EventEmitter {
     return p;
   }
 
-  // Thumbnail for a file on a card or drive that hasn't been imported yet. Kept in memory only.
+  clearSourceThumbs() { this.srcThumbs.clear(); }
+
+  // Thumbnail for a file on a card or drive that hasn't been imported yet. Kept in memory only,
+  // and only for the source being looked at (cleared when another one is opened).
   sourceThumb(file) {
     if (this.srcThumbs.has(file)) return this.srcThumbs.get(file);
     const p = this.thumbPool(async () => {
@@ -293,7 +331,7 @@ class Library extends EventEmitter {
       } catch { return null; }
     });
     this.srcThumbs.set(file, p);
-    if (this.srcThumbs.size > 4000) this.srcThumbs.delete(this.srcThumbs.keys().next().value);
+    if (this.srcThumbs.size > 1500) this.srcThumbs.delete(this.srcThumbs.keys().next().value);
     return p;
   }
 
@@ -317,23 +355,25 @@ class Library extends EventEmitter {
   }
 
   // Copies files into the library. `move` is for staged phone files, which we own.
-  async importFiles(files, { move = false, label } = {}) {
+  async importFiles(files, { move = false, label, signal } = {}) {
     if (this.importing) throw new Error('An import is already running.');
     const job = { total: files.length, done: 0, added: 0, skipped: 0, failed: 0, label, cancelled: false };
     this.importing = job;
     const batch = [];
     const added = [];
-    let lastEmit = 0;
+    let lastEmit = 0, lastProgress = 0;
+    // New items go out every 250 ms and progress about 10 times a second, not once per file.
     const flushBatch = (force) => {
-      if (batch.length && (force || Date.now() - lastEmit > 250)) {
+      const now = Date.now();
+      if (batch.length && (force || now - lastEmit > 250)) {
         this.emit('added', batch.splice(0));
-        lastEmit = Date.now();
+        lastEmit = now;
       }
-      this.emit('progress', { ...job });
+      if (force || now - lastProgress > 100) { this.emit('progress', { ...job }); lastProgress = now; }
     };
     try {
       for (const src of files) {
-        if (job.cancelled) break;
+        if (job.cancelled || signal?.aborted) break;
         try {
           const item = await this.importOne(src, move);
           if (item) { batch.push(item); added.push(item); job.added++; } else job.skipped++;
@@ -373,10 +413,25 @@ class Library extends EventEmitter {
     const base = name.slice(0, -ext.length || undefined);
     let dest = path.join(dir, name);
     for (let n = 2; fs.existsSync(dest); n++) dest = path.join(dir, `${base} (${n})${ext}`);
+    // Copies land as .part and get their real name only once complete, so a crash or a pulled
+    // card never leaves a cut-off photo in Originals.
+    const copyIn = async () => {
+      const part = dest + '.part';
+      this.partFile = part;
+      try {
+        await fsp.copyFile(src, part);
+        if ((await fsp.stat(part)).size !== st.size) throw new Error('The copy came out a different size.');
+        await fsp.rename(part, dest);
+      } catch (e) {
+        await fsp.rm(part, { force: true }).catch(() => {});
+        throw e;
+      } finally { this.partFile = null; }
+    };
     if (move) {
-      try { await fsp.rename(src, dest); } catch { await fsp.copyFile(src, dest); await fsp.rm(src, { force: true }); }
+      // A rename on the same drive is all-or-nothing. Across drives, copy first, then remove the source.
+      try { await fsp.rename(src, dest); } catch { await copyIn(); await fsp.rm(src, { force: true }); }
     } else {
-      await fsp.copyFile(src, dest);
+      await copyIn();
     }
     await fsp.utimes(dest, new Date(), new Date(st.mtimeMs)).catch(() => {});
     const item = {
@@ -484,13 +539,23 @@ class Library extends EventEmitter {
   }
 
   // Removes items for good. Originals go to the Windows Recycle Bin, not straight off the disk.
-  async purge(ids) {
+  // If the Recycle Bin won't take a file (too big, network drive, bin turned off), the item stays
+  // and its id is returned, so the person can choose to delete it permanently instead.
+  async purge(ids, { permanent = false } = {}) {
     const all = new Set(ids);
     for (const id of ids) { const it = this.byId.get(id); if (it?.live) all.add(it.live); }
-    for (const id of all) {
+    const stuck = [];
+    for (const id of [...all]) {
       const it = this.byId.get(id);
-      if (!it) continue;
-      try { await shell.trashItem(this.originalPath(it)); } catch { await fsp.rm(this.originalPath(it), { force: true }).catch(() => {}); }
+      if (!it) { all.delete(id); continue; }
+      let file;
+      try { file = this.originalPath(it); } catch { file = null; } // a forged path: drop the entry, touch nothing
+      if (file && fs.existsSync(file)) {
+        try { await shell.trashItem(file); } catch {
+          if (!permanent) { stuck.push(id); all.delete(id); continue; }
+          try { await fsp.rm(file, { force: true }); } catch { stuck.push(id); all.delete(id); continue; }
+        }
+      }
       await fsp.rm(this.thumbFile(id), { force: true }).catch(() => {});
       await fsp.rm(path.join(this.cache, 'previews', id + '.jpg'), { force: true }).catch(() => {});
       this.byId.delete(id);
@@ -501,7 +566,15 @@ class Library extends EventEmitter {
     this.db.items = this.db.items.filter(i => !all.has(i.id));
     for (const a of this.db.albums) a.items = a.items.filter(id => !all.has(id));
     this.save();
-    this.emit('removed', [...all]);
+    if (all.size) { this.emit('removed', [...all]); this.emit('albums', this.db.albums); }
+    return { failed: stuck };
+  }
+
+  // Puts an unhidden item back into the albums it was in before it was hidden.
+  restoreAlbums(id, albumIds) {
+    if (!Array.isArray(albumIds) || !albumIds.length) return;
+    for (const a of this.db.albums) if (albumIds.includes(a.id) && !a.items.includes(id)) a.items.push(id);
+    this.save();
     this.emit('albums', this.db.albums);
   }
 

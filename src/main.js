@@ -1,4 +1,4 @@
-const { app, BrowserWindow, protocol, ipcMain, dialog, shell, nativeTheme, screen } = require('electron');
+const { app, BrowserWindow, protocol, ipcMain, dialog, shell, nativeTheme, screen, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -30,6 +30,7 @@ let vault = null;
 let smart = null;
 let backups = null;
 let busy = null; // AbortController of the running import
+let quitting = false;
 const devices = new DeviceWatcher();
 const updates = new Updates();
 
@@ -41,24 +42,63 @@ const MIME = {
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/webm',
 };
 
+// Set when config.json exists but can't be read. Then nothing is saved over it until the person
+// picks a library, and a copy is kept next to it.
+let configBroken = null;
+
 function loadConfig() {
-  try { config = JSON.parse(fs.readFileSync(configFile(), 'utf8')); } catch { config = {}; }
+  let text = null;
+  try { text = fs.readFileSync(configFile(), 'utf8'); } catch (e) { if (e.code !== 'ENOENT') configBroken = { error: e.message }; }
+  if (text !== null) {
+    try {
+      // Notepad and PowerShell can save with a BOM. That's still a fine file.
+      const parsed = JSON.parse(text.replace(/^﻿/, ''));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not a settings object');
+      config = parsed;
+    } catch (e) {
+      const copy = configFile() + '.broken-' + Date.now();
+      try { fs.copyFileSync(configFile(), copy); } catch { /* keep going */ }
+      configBroken = { error: e.message, copy };
+      config = {};
+    }
+  }
   if (!config.libraryPath) config.libraryPath = path.join(app.getPath('pictures'), 'Lightbox Library.lightbox');
-  if (config.smartSearch === undefined) config.smartSearch = true;
+  // Off until the person turns it on: it downloads about 290 MB the first time.
+  if (config.smartSearch === undefined) config.smartSearch = false;
+  if (!Array.isArray(config.backups)) config.backups = [];
 }
 function saveConfig() {
+  if (configBroken) return;
   fs.mkdirSync(path.dirname(configFile()), { recursive: true });
-  fs.writeFileSync(configFile(), JSON.stringify(config, null, 2));
+  const tmp = configFile() + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(config, null, 2));
+  fs.renameSync(tmp, configFile());
 }
+
+// Main-process errors go to a log next to config.json instead of killing the app silently.
+function logError(where, e) {
+  const line = `${new Date().toISOString()} ${where}: ${e?.stack || e}
+`;
+  console.error(line);
+  try { fs.appendFileSync(path.join(app.getPath('userData'), 'lightbox.log'), line); } catch { /* nowhere to write */ }
+}
+process.on('uncaughtException', e => logError('uncaught', e));
+process.on('unhandledRejection', e => logError('unhandled rejection', e));
 
 const send = (ch, ...args) => { if (win && !win.isDestroyed()) win.webContents.send(ch, ...args); };
 
+// Why the library couldn't be opened, for the "can't find your library" screen. Null when it's fine.
+let libError = null;
+
+// Opens the library at `root`. The current one stays open until the new one has opened, so a
+// failure leaves everything as it was.
 async function openLibrary(root) {
-  if (smart) { await smart.stop(); smart = null; }
-  if (lib) { lib.flushSync(); lib.removeAllListeners(); }
   const next = new Library(root);
   await next.open();
+  if (smart) { await smart.stop().catch(() => {}); smart = null; }
+  if (lib) { lib.flushSync(); lib.removeAllListeners(); }
   lib = next;
+  libError = null;
   backups?.setLibrary(lib);
   smart = new Smart(lib, path.join(app.getPath('userData'), 'models'));
   smart.on('status', st => send('smart:status', st));
@@ -149,7 +189,9 @@ async function handle(req) {
     }
     case 'source': {
       // Thumbnail of a file on a card, drive or phone that hasn't been imported.
-      const buf = await lib.sourceThumb(url.searchParams.get('p'));
+      const p = url.searchParams.get('p');
+      if (!sourcePaths.has(p)) return notFound();
+      const buf = await lib.sourceThumb(p);
       if (!buf) return notFound();
       return new Response(buf, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'max-age=3600' } });
     }
@@ -210,7 +252,18 @@ function createWindow() {
   };
   win.on('resize', remember);
   win.on('move', remember);
-  win.on('close', () => { remember(); saveConfig(); });
+  win.on('close', (e) => {
+    if (busy && !quitting) {
+      const r = dialog.showMessageBoxSync(win, {
+        type: 'question', buttons: ['Keep Importing', 'Stop and Quit'], defaultId: 0, cancelId: 0,
+        message: 'An import is still running.', detail: 'If you quit now, the rest of the files won’t be imported. Nothing that’s already in the library is lost.',
+      });
+      if (r === 0) return e.preventDefault();
+      quitting = true;
+    }
+    remember();
+    saveConfig();
+  });
   win.on('minimize', () => { vault?.lock(); send('vault:locked'); });
   win.on('enter-full-screen', () => send('win:fullscreen', true));
   win.on('leave-full-screen', () => send('win:fullscreen', false));
@@ -224,58 +277,99 @@ function createWindow() {
 // ---- IPC
 
 const sources = new Map();
+// Files the renderer may ask a thumbnail of through lb://source: only what was just scanned.
+const sourcePaths = new Set();
+
+// Edits arrive from the renderer, so check their shape before they reach library.json.
+const YEAR_MS = 365.25 * 86400000;
+function cleanPatch(patch, keys) {
+  const out = {};
+  if (!patch || typeof patch !== 'object') return out;
+  const ok = {
+    fav: v => v === true || v === false || v === null,
+    deleted: v => v === null || (Number.isFinite(v) && v > 0),
+    title: v => v === null || (typeof v === 'string' && v.length <= 500),
+    // Anything from 1826 (the first photograph) to a year from now.
+    taken: v => Number.isFinite(v) && v > -4600000000000 && v < Date.now() + YEAR_MS,
+    rot: v => v === null || [0, 90, 180, 270].includes(v),
+  };
+  for (const k of keys) if (k in patch && ok[k](patch[k])) out[k] = patch[k];
+  return out;
+}
+const idList = (ids) => Array.isArray(ids) ? ids.filter(i => typeof i === 'string') : [];
 // Files on cards and USB drives are always copied, never moved, so the camera keeps its copy.
 const isRemovable = (p) => !!p && devices.devices.some(d => d.kind === 'drive' && p.toUpperCase().startsWith(d.path.toUpperCase())); // scan token -> { kind, device, files }
 
 function ipc() {
-  ipcMain.handle('lib:get', () => ({ ...lib.snapshot(), devices: devices.devices, importing: lib.importing }));
+  ipcMain.handle('lib:get', () => {
+    if (!lib) return { error: libError || { message: 'The library isn’t open.' }, items: [], albums: [], devices: devices.devices };
+    return { ...lib.snapshot(), devices: devices.devices, importing: lib.importing, damaged: lib.damaged || null, configBroken };
+  });
+  // From the "can't open your library" screen.
+  ipcMain.handle('library:retry', async () => {
+    await openLibrary(process.env.LIGHTBOX_LIBRARY || config.libraryPath);
+    backups.schedule();
+    return lib.snapshot();
+  });
   ipcMain.handle('lib:update', (_, ids, patch) => {
-    const allowed = {};
-    for (const k of ['fav', 'deleted', 'title', 'taken', 'rot']) if (k in patch) allowed[k] = patch[k];
-    lib.update(ids, allowed);
+    const allowed = cleanPatch(patch, ['fav', 'deleted', 'title', 'taken', 'rot']);
+    if (Object.keys(allowed).length) lib.update(idList(ids), allowed);
   });
   // Hidden
-  const vaultState = () => ({ exists: vault.exists, unlocked: vault.unlocked, items: vault.unlocked ? vault.items : [] });
+  const vaultState = () => vault ? { exists: vault.exists, unlocked: vault.unlocked, items: vault.unlocked ? vault.items : [] } : { exists: false, unlocked: false, items: [] };
   ipcMain.handle('vault:state', vaultState);
   ipcMain.handle('vault:setup', async (_, pw) => { await vault.setup(pw); return vaultState(); });
   ipcMain.handle('vault:unlock', async (_, pw) => { const ok = await vault.unlock(pw); return { ok, ...vaultState() }; });
   ipcMain.handle('vault:lock', () => { vault.lock(); return vaultState(); });
-  ipcMain.handle('vault:password', (_, oldPw, newPw) => vault.changePassword(oldPw, newPw));
+  ipcMain.handle('vault:password', (_, oldPw, newPw) => vault.changePassword(oldPw, newPw, p => send('vault:progress', p)));
   ipcMain.handle('vault:hide', async (_, ids) => { await vault.hide(lib, ids, Library.isWebPhoto); return vaultState(); });
   ipcMain.handle('vault:unhide', async (_, ids) => { await vault.unhide(lib, ids); return vaultState(); });
   ipcMain.handle('vault:remove', async (_, ids) => { await vault.remove(lib, ids); return vaultState(); });
   ipcMain.handle('vault:update', async (_, ids, patch) => {
-    const allowed = {};
-    for (const k of ['fav', 'title', 'taken', 'rot']) if (k in patch) allowed[k] = patch[k];
-    await vault.updateItems(ids, allowed);
+    await vault.updateItems(idList(ids), cleanPatch(patch, ['fav', 'title', 'taken', 'rot']));
     return vaultState();
   });
 
-  ipcMain.handle('lib:purge', (_, ids) => lib.purge(ids));
+  // Returns the ids whose files couldn't go to the Recycle Bin. With `permanent`, those are deleted outright.
+  ipcMain.handle('lib:purge', (_, ids, permanent) => lib.purge(idList(ids), { permanent: permanent === true }));
   ipcMain.handle('album:create', (_, name, ids) => lib.albumCreate(name, ids));
   ipcMain.handle('album:update', (_, id, patch) => lib.albumUpdate(id, patch));
   ipcMain.handle('album:delete', (_, id) => lib.albumDelete(id));
-  ipcMain.handle('thumb:put', (_, id, b64, ar) => lib.putThumb(id, b64, ar));
+  ipcMain.handle('thumb:put', (_, id, b64, ar) => {
+    // A video frame drawn by the renderer: a JPEG of a few hundred KB at most.
+    if (typeof b64 !== 'string' || b64.length > 4 * 1024 * 1024 || !(ar > 0.05 && ar < 20)) return;
+    return lib.putThumb(id, b64, ar);
+  });
 
   ipcMain.handle('item:reveal', (_, id) => { const it = lib.byId.get(id); if (it) shell.showItemInFolder(lib.originalPath(it)); });
-  ipcMain.handle('item:open', (_, id) => { const it = lib.byId.get(id); if (it) return shell.openPath(lib.originalPath(it)); });
+  // shell.openPath answers with an error message, or '' when it worked.
+  ipcMain.handle('item:open', async (_, id) => { const it = lib.byId.get(id); return it ? shell.openPath(lib.originalPath(it)) : 'That item is gone.'; });
   ipcMain.handle('item:source-reveal', (_, p) => shell.showItemInFolder(p));
 
   ipcMain.handle('export', async (_, ids) => {
     const r = await dialog.showOpenDialog(win, { title: 'Export originals to', properties: ['openDirectory', 'createDirectory'] });
     if (r.canceled) return 0;
-    let n = 0;
-    for (const id of ids) {
+    let n = 0, failed = 0;
+    for (const id of idList(ids)) {
       const it = lib.byId.get(id);
       if (!it) continue;
+      // `|| undefined`: a name with no extension slices to the end, not to nothing.
       const ext = path.extname(it.name), base = it.name.slice(0, -ext.length || undefined);
       let dest = path.join(r.filePaths[0], it.name);
       for (let k = 2; fs.existsSync(dest); k++) dest = path.join(r.filePaths[0], `${base} (${k})${ext}`);
-      await fsp.copyFile(lib.originalPath(it), dest);
-      n++;
+      try {
+        const src = lib.originalPath(it);
+        await fsp.copyFile(src, dest);
+        if ((await fsp.stat(dest)).size !== (await fsp.stat(src)).size) throw new Error('size differs');
+        n++;
+      } catch (e) {
+        failed++;
+        logError('export ' + it.name, e);
+        await fsp.rm(dest, { force: true }).catch(() => {});
+      }
     }
     shell.openPath(r.filePaths[0]);
-    return n;
+    return { n, failed };
   });
 
   ipcMain.handle('import:pick', async () => {
@@ -299,6 +393,9 @@ function ipc() {
     }
     const files = await lib.scanSource(src.path);
     const list = files.map(f => ({ ...f, key: f.path }));
+    sourcePaths.clear();
+    lib.clearSourceThumbs();
+    for (const f of list) sourcePaths.add(f.path);
     sources.set(token, { kind: 'folder', files: list });
     return { token, files: list };
   });
@@ -310,24 +407,25 @@ function ipc() {
     const want = new Set(keys);
     const picked = src.files.filter(f => want.has(f.key));
     busy = new AbortController();
+    const signal = busy.signal;
+    let staging = null;
     try {
       if (src.kind === 'phone') {
-        const staging = path.join(lib.cache, 'staging', String(Date.now()));
+        staging = path.join(lib.cache, 'staging', String(Date.now()));
         const staged = [];
         send('import:progress', { label, phase: 'copy', total: picked.length, done: 0, added: 0 });
         await copyFromPhone(src.device, picked, staging, p => {
           if (p.ok) staged.push(path.join(staging, p.name));
           send('import:progress', { label, phase: 'copy', total: picked.length, done: p.i, added: 0 });
         }, busy.signal);
-        if (busy.signal.aborted) return { cancelled: true };
-        const res = await lib.importFiles(staged, { move: true, label });
-        fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
+        if (signal.aborted) return { cancelled: true };
+        const res = await lib.importFiles(staged, { move: true, label, signal });
         return { ...res, failed: res.failed + (picked.length - staged.length) };
       }
-      const job = lib.importFiles(picked.map(f => f.path), { label, move: !!move && !isRemovable(picked[0]?.path) });
-      busy.signal.addEventListener('abort', () => { if (lib.importing) lib.importing.cancelled = true; });
-      return await job;
+      return await lib.importFiles(picked.map(f => f.path), { label, move: !!move && !isRemovable(picked[0]?.path), signal });
     } finally {
+      // Copies off a phone that weren't imported (cancelled or failed) don't wait for the next launch.
+      if (staging) fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
       busy = null;
       backups.schedule();
       for (const f of src.files) if (want.has(f.key)) f.known = true;
@@ -344,8 +442,7 @@ function ipc() {
       else files.push(p);
     }
     busy = new AbortController();
-    busy.signal.addEventListener('abort', () => { if (lib.importing) lib.importing.cancelled = true; });
-    try { return await lib.importFiles(files, { label: 'Dropped files', move: !!move && !isRemovable(files[0]) }); } finally { busy = null; backups.schedule(); }
+    try { return await lib.importFiles(files, { label: 'Dropped files', move: !!move && !isRemovable(files[0]), signal: busy.signal }); } finally { busy = null; backups.schedule(); }
   });
 
   ipcMain.handle('import:cancel', () => busy?.abort());
@@ -357,7 +454,7 @@ function ipc() {
   });
 
   // Smart search and Clean Up
-  ipcMain.handle('smart:status', () => smart.status());
+  ipcMain.handle('smart:status', () => smart ? smart.status() : { state: 'off' });
   ipcMain.handle('smart:search', (_, q) => smart.search(q));
   ipcMain.handle('smart:groups', () => smart.groups());
   ipcMain.handle('smart:set', async (_, on) => {
@@ -369,7 +466,7 @@ function ipc() {
   ipcMain.handle('cleanup:keep', (_, key) => lib.cleanupKeep(key));
 
   // Backups
-  ipcMain.handle('backup:list', () => { backups.locate(); return backups.list(); });
+  ipcMain.handle('backup:list', () => { if (!lib) return []; backups.locate(); return backups.list(); });
   ipcMain.handle('backup:estimate', () => backups.estimate());
   ipcMain.handle('backup:pick', async () => {
     const r = await dialog.showOpenDialog(win, { title: 'Back up to', properties: ['openDirectory', 'createDirectory'] });
@@ -390,19 +487,27 @@ function ipc() {
   ipcMain.handle('backup:reveal', (_, id) => { const b = config.backups.find(x => x.id === id); if (b) shell.openPath(b.dir); });
 
   ipcMain.handle('library:choose', async () => {
-    const r = await dialog.showOpenDialog(win, { title: 'Choose where the library lives, or open an existing one', properties: ['openDirectory', 'createDirectory'], defaultPath: config.libraryPath });
+    // The library folder is hidden and marked as a system folder (so Explorer shows it as one
+    // item), so the picker has to be told to show hidden folders or it can't be picked.
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Choose where the library lives, or open an existing one',
+      properties: ['openDirectory', 'createDirectory', 'showHiddenFiles'],
+      defaultPath: fs.existsSync(path.dirname(config.libraryPath)) ? path.dirname(config.libraryPath) : app.getPath('pictures'),
+    });
     if (r.canceled) return null;
     // Picking a drive or an ordinary folder makes a library inside it, not out of it.
     let dir = r.filePaths[0];
     const isLibrary = /\.lightbox$/i.test(dir) || fs.existsSync(path.join(dir, 'database', 'library.json'));
     if (!isLibrary) dir = path.join(dir, 'Lightbox Library.lightbox');
+    await openLibrary(dir); // throws, and keeps the current library, if this one can't open
     config.libraryPath = dir;
+    configBroken = null;
     saveConfig();
-    await openLibrary(config.libraryPath);
+    backups.schedule();
     return lib.snapshot();
   });
   ipcMain.handle('library:reveal', () => shell.openPath(lib.root));
-  ipcMain.handle('settings:get', () => ({ libraryPath: lib.root, moveImports: config.moveImports !== false, version: app.getVersion(), update: updates.ready }));
+  ipcMain.handle('settings:get', () => ({ libraryPath: lib?.root || config.libraryPath, moveImports: config.moveImports !== false, version: app.getVersion(), update: updates.ready }));
   ipcMain.handle('update:install', () => updates.install());
   ipcMain.handle('theme:get', () => themeState());
   ipcMain.handle('theme:set', (_, p) => {
@@ -420,15 +525,29 @@ app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(
 app.whenReady().then(async () => {
   loadConfig();
   saveConfig();
+  // This app needs no camera, microphone, location or notifications from the web layer.
+  session.defaultSession.setPermissionRequestHandler((_, perm, cb) => cb(perm === 'fullscreen'));
+  session.defaultSession.setPermissionCheckHandler((_, perm) => perm === 'fullscreen');
   backups = new Backups(config, saveConfig);
-  await openLibrary(process.env.LIGHTBOX_LIBRARY || config.libraryPath);
+  // A window always opens. If the library can't, the window says why and how to fix it.
+  if (configBroken) {
+    libError = { kind: 'config', message: 'Lightbox couldn’t read its settings file, so it doesn’t know where your library is.', copy: configBroken.copy || null };
+  } else {
+    const root = process.env.LIGHTBOX_LIBRARY || config.libraryPath;
+    try { await openLibrary(root); } catch (e) {
+      logError('open library', e);
+      libError = { kind: 'missing', path: root, message: e.code === 'ENOENT' || e.code === 'EPERM' || e.code === 'EACCES' || e.code === 'ENODEV'
+        ? 'Lightbox can’t reach your library. If it’s on an external drive, plug the drive in and try again.'
+        : 'Lightbox couldn’t open your library: ' + e.message };
+    }
+  }
   backups.on('list', list => send('backup:list', list));
   backups.on('progress', p => send('backup:progress', p));
   backups.on('done', r => send('backup:done', r));
-  backups.schedule(15000);
+  if (lib) backups.schedule(15000);
   protocol.handle('lb', req => handle(req).catch(e => new Response(String(e.message), { status: 500 })));
   ipc();
-  devices.on('change', list => { send('devices', list); if (backups.locate() || list.length) backups.schedule(8000); });
+  devices.on('change', list => { send('devices', list); if (lib && (backups.locate() || list.length)) backups.schedule(8000); });
   devices.start();
   createWindow();
   updates.on('ready', v => send('update:ready', v));
@@ -436,4 +555,4 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { devices.stop(); busy?.abort(); backups?.cancel(); smart?.stop(); lib?.flushSync(); });
+app.on('before-quit', () => { devices.stop(); busy?.abort(); backups?.cancel(); smart?.stop(); lib?.abortCopy(); lib?.flushSync(); });

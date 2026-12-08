@@ -7,6 +7,7 @@
 //   files/<id>       originals,  AES-256-CTR, 16-byte IV first (CTR so video can seek)
 //   thumbs/<id>      thumbnails, same format
 //   previews/<id>    full-size JPEGs for HEIC/RAW, same format
+//   rekey.json       only while a password change is being finished (see changePassword)
 //
 // There is no recovery: forget the password and the hidden items are gone. The app says so.
 const fs = require('fs');
@@ -18,6 +19,14 @@ const { Readable, Transform } = require('stream');
 
 const CHECK = 'lightbox-vault-v1';
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+// New passwords only. Older, shorter ones still unlock.
+const MIN_PASSWORD = 8;
+const tooShort = (pw) => typeof pw !== 'string' || pw.length < MIN_PASSWORD;
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+async function writeAtomic(file, data) {
+  await fsp.writeFile(file + '.tmp', data);
+  await fsp.rename(file + '.tmp', file);
+}
 
 function gcmSeal(key, buf) {
   const iv = crypto.randomBytes(12);
@@ -48,6 +57,7 @@ class Vault {
     this.dir = path.join(root, '.vault');
     this.key = null;
     this.items = [];
+    this.fails = 0; // wrong passwords in a row: each one waits a little longer
   }
 
   get exists() { return fs.existsSync(path.join(this.dir, 'meta.json')); }
@@ -59,7 +69,7 @@ class Vault {
 
   async setup(password) {
     if (this.exists) throw new Error('Hidden is already set up.');
-    if (!password || password.length < 4) throw new Error('Use at least 4 characters.');
+    if (tooShort(password)) throw new Error(`Use at least ${MIN_PASSWORD} characters.`);
     for (const d of ['files', 'thumbs', 'previews']) await fsp.mkdir(path.join(this.dir, d), { recursive: true });
     const salt = crypto.randomBytes(16);
     const key = await this.derive(password, salt);
@@ -72,11 +82,14 @@ class Vault {
   }
 
   async unlock(password) {
+    if (this.fails) await sleep(Math.min(this.fails * 600, 5000));
     const meta = JSON.parse(await fsp.readFile(path.join(this.dir, 'meta.json'), 'utf8'));
-    const key = await this.derive(password, Buffer.from(meta.salt, 'base64'));
-    try {
-      if (gcmOpen(key, Buffer.from(meta.check, 'base64')).toString() !== CHECK) return false;
-    } catch { return false; }
+    const key = await this.derive(String(password), Buffer.from(meta.salt, 'base64'));
+    let ok = false;
+    try { ok = gcmOpen(key, Buffer.from(meta.check, 'base64')).toString() === CHECK; } catch { ok = false; }
+    if (!ok) { this.fails++; return false; }
+    this.fails = 0;
+    await this.finishRekey(meta);
     this.key = key;
     try { this.items = JSON.parse(gcmOpen(key, await fsp.readFile(path.join(this.dir, 'index.enc'))).toString()); }
     catch (e) { if (e.code === 'ENOENT') this.items = []; else throw e; }
@@ -84,25 +97,60 @@ class Vault {
   }
 
   // Files are encrypted with the password's key, so a new password means re-encrypting them all.
-  async changePassword(oldPw, newPw) {
+  // It must never stop halfway with some files under each key, so it goes in steps:
+  //   1. write every file again under the new key, next to the old one, as <file>.re
+  //   2. write rekey.json: the new salt and the list of .re files
+  //   3. swap in the new meta.json. This is the moment the new password takes over.
+  //   4. rename each .re over its file, then delete rekey.json
+  // Stopped before 3: the old password still works and the .re files are thrown away.
+  // Stopped after 3: the next unlock (with the new password) finishes step 4 from rekey.json.
+  async changePassword(oldPw, newPw, onProgress) {
     this.need();
-    if (!newPw || newPw.length < 4) throw new Error('Use at least 4 characters.');
+    if (tooShort(newPw)) throw new Error(`Use at least ${MIN_PASSWORD} characters.`);
     const meta = JSON.parse(await fsp.readFile(path.join(this.dir, 'meta.json'), 'utf8'));
-    const oldKey = await this.derive(oldPw, Buffer.from(meta.salt, 'base64'));
+    const oldKey = await this.derive(String(oldPw), Buffer.from(meta.salt, 'base64'));
     if (!oldKey.equals(this.key)) throw new Error('The current password is wrong.');
     const salt = crypto.randomBytes(16);
     const newKey = await this.derive(newPw, salt);
-    for (const it of this.items) {
-      for (const d of ['files', 'thumbs', 'previews']) {
-        const f = path.join(this.dir, d, it.id);
-        if (!fs.existsSync(f)) continue;
-        await pipeline(this.decryptStream(f), this.encryptTransform(newKey, f + '.re'));
-        await fsp.rename(f + '.re', f);
-      }
+    const files = [];
+    for (const it of this.items) for (const d of ['files', 'thumbs', 'previews']) {
+      const f = path.join(this.dir, d, it.id);
+      if (fs.existsSync(f)) files.push(f);
     }
+    const staged = [];
+    try {
+      for (let i = 0; i < files.length; i++) {
+        onProgress?.({ done: i, total: files.length });
+        await pipeline(this.decryptStream(files[i]), this.encryptTransform(newKey, files[i] + '.re'));
+        staged.push(files[i]);
+      }
+      await fsp.writeFile(path.join(this.dir, 'index.enc.re'), gcmSeal(newKey, Buffer.from(JSON.stringify(this.items))));
+      const rel = f => path.relative(this.dir, f);
+      await writeAtomic(path.join(this.dir, 'rekey.json'), JSON.stringify({ salt: salt.toString('base64'), files: [...staged.map(rel), 'index.enc'] }));
+    } catch (e) {
+      for (const f of staged) await fsp.rm(f + '.re', { force: true }).catch(() => {});
+      await fsp.rm(path.join(this.dir, 'index.enc.re'), { force: true }).catch(() => {});
+      throw e;
+    }
+    const next = { v: 1, salt: salt.toString('base64'), check: gcmSeal(newKey, Buffer.from(CHECK)).toString('base64') };
+    await writeAtomic(path.join(this.dir, 'meta.json'), JSON.stringify(next));
     this.key = newKey;
-    await fsp.writeFile(path.join(this.dir, 'meta.json'), JSON.stringify({ v: 1, salt: salt.toString('base64'), check: gcmSeal(newKey, Buffer.from(CHECK)).toString('base64') }));
-    await this.saveIndex();
+    await this.finishRekey(next);
+    onProgress?.({ done: files.length, total: files.length });
+  }
+
+  // Finishes or rolls back a password change that was stopped partway (see changePassword).
+  async finishRekey(meta) {
+    let job;
+    try { job = JSON.parse(await fsp.readFile(path.join(this.dir, 'rekey.json'), 'utf8')); } catch { return; }
+    const commit = job.salt === meta.salt;
+    for (const rel of job.files || []) {
+      const f = path.join(this.dir, rel);
+      if (!f.startsWith(this.dir + path.sep)) continue;
+      if (commit) { if (fs.existsSync(f + '.re')) await fsp.rename(f + '.re', f); }
+      else await fsp.rm(f + '.re', { force: true });
+    }
+    await fsp.rm(path.join(this.dir, 'rekey.json'), { force: true });
   }
 
   lock() { this.key = null; this.items = []; }
@@ -190,6 +238,9 @@ class Vault {
       }
       const rec = { ...it, hiddenAt: Date.now() };
       delete rec.deleted;
+      // Remembered so unhiding puts it back in the same albums.
+      const albums = lib.db.albums.filter(a => a.items.includes(id)).map(a => a.id);
+      if (albums.length) rec.albums = albums;
       this.items.push(rec);
       await this.saveIndex();
       for (const f of [src, thumb, path.join(lib.cache, 'previews', id + '.jpg')]) if (f) await fsp.rm(f, { force: true });
@@ -216,10 +267,12 @@ class Vault {
       }
       const item = { ...rec, file: path.relative(lib.root, dest).split(path.sep).join('/') };
       delete item.hiddenAt;
+      delete item.albums;
       this.items = this.items.filter(i => i.id !== id);
       await this.saveIndex();
       for (const d of ['files', 'thumbs', 'previews']) await fsp.rm(this.fileOf(id, d), { force: true });
       lib.addItem(item);
+      lib.restoreAlbums(item.id, rec.albums);
     }
   }
 

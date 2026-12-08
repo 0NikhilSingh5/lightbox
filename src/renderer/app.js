@@ -19,7 +19,8 @@ const S = {
   items: new Map(),
   albums: [],
   devices: [],
-  view: localStorage.view && !localStorage.view.startsWith('import') && localStorage.view !== 'hidden' ? localStorage.view : 'library',
+  // Reopen where you were, but never straight into Hidden, Recently Deleted, Clean Up or an import.
+  view: localStorage.view && !/^(import|hidden$|deleted$|cleanup$)/.test(localStorage.view) ? localStorage.view : 'library',
   scale: localStorage.scale || 'all',
   square: localStorage.square !== '0',
   filter: { on: false, preset: 'all', from: null, to: null, kind: 'all', q: '' },
@@ -224,7 +225,7 @@ const viewer = new Viewer({
   rotate: (it, deg) => rotate([it.id], deg),
   more: (e, it) => itemMenu(e, [it.id], true),
   panel: (it, el) => infoPanel(it, el),
-  openExternal: (it) => window.lb.openExternal(it.id),
+  openExternal: (it) => openDefault(it.id),
   learnSize: (it, w, h) => { it.w = w; it.h = h; },
 });
 
@@ -258,6 +259,7 @@ function setView(view, opts = {}) {
 }
 
 function render({ scroll = 'keep', keepSel = false } = {}) {
+  if (S.libError) return; // the "can't find your library" screen stays until it's fixed
   for (const a of $$('#nav .nav[data-view], #devices .nav, #albums .nav')) a.classList.toggle('on', a.dataset.view === S.view);
   $('#hidden-state').innerHTML = S.vault.exists ? icon(S.vault.unlocked ? 'unlock' : 'lock') : '';
   $('#hidden-state').style.opacity = .55;
@@ -329,7 +331,8 @@ function renderEmpty(list) {
   if (filterActive()) {
     const q = S.filter.q.trim();
     const why = q ? (smartReady() ? `Nothing looks like “${esc(q)}” here.` : `No names or dates match “${esc(q)}”.`) : 'No photos or videos in this date and time range.';
-    h = `<div class="e">${icon(q ? 'search' : 'filter')}<h2>Nothing matches</h2><p>${why}</p><div class="row"><button class="btn" data-a="clear-filter">Clear filter</button></div></div>`;
+    const offer = q && S.smart.state === 'off' ? '<p>Turn on smart search to find photos by what’s in them, like “beach” or “dog”. It downloads about 290 MB, once.</p>' : '';
+    h = `<div class="e">${icon(q ? 'search' : 'filter')}<h2>Nothing matches</h2><p>${why}</p>${offer}<div class="row"><button class="btn" data-a="clear-filter">Clear filter</button>${offer ? '<button class="btn primary" data-a="smart-on">Turn On Smart Search</button>' : ''}</div></div>`;
   } else if (S.view === 'library') {
     const dev = S.devices[0];
     h = `<div class="e"><img src="icon.svg" alt=""><h2>Your library is empty</h2>
@@ -533,8 +536,23 @@ function toggleFav(ids) {
   if (ids.length > 1) toast(on ? `Added ${ids.length} to Favourites` : `Removed ${ids.length} from Favourites`);
 }
 
-function rotate(ids, deg) {
-  for (const it of itemsOf(ids)) edit([it.id], { rot: (((it.rot || 0) + deg) % 360 + 360) % 360 || null });
+async function rotate(ids, deg) {
+  const r = await Promise.allSettled(itemsOf(ids).map(it => edit([it.id], { rot: (((it.rot || 0) + deg) % 360 + 360) % 360 || null })));
+  if (r.some(x => x.status === 'rejected')) toast('Couldn’t rotate some of these. Try again.');
+}
+
+async function openDefault(id) {
+  const err = await window.lb.openExternal(id).catch(e => errText(e));
+  if (err) toast('Couldn’t open it: ' + err, null, null, 7000);
+}
+
+async function exportItems(ids) {
+  const r = await window.lb.exportItems(ids).catch(e => ({ n: 0, failed: ids.length, error: errText(e) }));
+  if (!r || (!r.n && !r.failed)) return;
+  const parts = [];
+  if (r.n) parts.push(`Exported ${r.n} original${r.n === 1 ? '' : 's'}`);
+  if (r.failed) parts.push(`${r.failed} couldn’t be copied`);
+  toast(parts.join(' · '), null, null, r.failed ? 8000 : 4500);
 }
 
 async function removeItems(ids) {
@@ -547,7 +565,15 @@ async function removeItems(ids) {
 async function purge(ids) {
   const ok = await confirmBox(`Delete ${ids.length === 1 ? 'this item' : ids.length + ' items'} for good?`,
     'They leave your library. The original files go to the Windows Recycle Bin.', 'Delete');
-  if (ok) await window.lb.purge(ids);
+  if (!ok) return;
+  const r = await window.lb.purge(ids);
+  if (!r?.failed?.length) return;
+  const n = r.failed.length;
+  const again = await confirmBox(`Couldn’t move ${n === 1 ? 'this file' : n + ' files'} to the Recycle Bin`,
+    'This happens with very big files, files on a network or USB drive, or when the Recycle Bin is turned off. You can delete them permanently instead. That can’t be undone.', 'Delete Permanently');
+  if (!again) return;
+  const r2 = await window.lb.purge(r.failed, true);
+  if (r2?.failed?.length) toast(`Couldn’t delete ${r2.failed.length} file${r2.failed.length === 1 ? '' : 's'}. They may be open in another app.`, null, null, 8000);
 }
 
 async function vaultRemove(ids) {
@@ -673,8 +699,8 @@ function itemMenu(e, ids, fromViewer = false) {
     { label: 'Hide' + plural, icon: 'eyeOff', key: 'Ctrl+L', run: () => hide(ids) },
     '-',
     one && { label: 'Show in File Explorer', icon: 'folderOpen', run: () => window.lb.reveal(one.id) },
-    one && { label: 'Open in Default App', icon: 'export', run: () => window.lb.openExternal(one.id) },
-    { label: 'Export' + plural + '…', icon: 'export', run: async () => { const k = await window.lb.exportItems(ids); if (k) toast(`Exported ${k} original${k === 1 ? '' : 's'}`); } },
+    one && { label: 'Open in Default App', icon: 'export', run: () => openDefault(one.id) },
+    { label: 'Export' + plural + '…', icon: 'export', run: () => exportItems(ids) },
     '-',
     { label: 'Delete' + plural, icon: 'trash', key: 'Del', danger: true, run: () => removeItems(ids) },
   ]);
@@ -794,7 +820,7 @@ function infoPanel(it, el) {
       <dt>Added</dt><dd>${it.added ? fmt.day(it.added) : '—'}</dd>
     </dl></div>
     <div class="grp"><dl>
-      <dt>Kind</dt><dd>${it.kind === 'video' ? 'Video' : it.live ? 'Live Photo' : 'Photo'} · ${esc(it.ext.slice(1).toUpperCase())}</dd>
+      <dt>Kind</dt><dd>${it.kind === 'video' ? 'Video' : it.live ? 'Live Photo' : 'Photo'} · ${esc((it.ext || (/\.[^.]+$/.exec(it.name || '') || [''])[0]).slice(1).toUpperCase())}</dd>
       ${it.w ? `<dt>Size</dt><dd>${it.w.toLocaleString()} × ${it.h.toLocaleString()} · ${(it.w * it.h / 1e6).toFixed(1)} MP</dd>` : ''}
       <dt>File</dt><dd>${fmt.size(it.size)}</dd>
       ${it.duration ? `<dt>Length</dt><dd>${fmt.dur(it.duration)}</dd>` : ''}
@@ -813,7 +839,7 @@ function infoPanel(it, el) {
     if (a === 'date') adjustDate([it.id]);
     if (a === 'map') window.open(`https://www.openstreetmap.org/?mlat=${it.gps[0]}&mlon=${it.gps[1]}#map=15/${it.gps[0]}/${it.gps[1]}`);
     if (a === 'reveal') window.lb.reveal(it.id);
-    if (a === 'export') window.lb.exportItems([it.id]);
+    if (a === 'export') exportItems([it.id]);
     if (a === 'unhide') unhide([it.id]);
   };
 }
@@ -826,6 +852,13 @@ function renderAlbums() {
     return `<a class="nav" data-view="album:${a.id}" data-album="${a.id}">${icon('album')}<span>${esc(a.name)}</span><em>${n || ''}</em></a>`;
   }).join('');
   for (const a of $$('#albums .nav')) a.classList.toggle('on', a.dataset.view === S.view);
+  navFocusable();
+}
+
+// The sidebar rows are links without an href, so give them what a button has: Tab reaches them,
+// and Enter or Space opens them.
+function navFocusable() {
+  for (const a of $$('#nav a.nav')) { a.tabIndex = 0; a.setAttribute('role', 'button'); }
 }
 
 function renderDevices() {
@@ -833,10 +866,19 @@ function renderDevices() {
     const ic = d.kind === 'phone' ? 'phone' : d.dcim ? 'card' : 'drive';
     const busy = S.scanning === d.id;
     return `<a class="nav" data-device="${esc(d.id)}" data-view="import:${esc(d.id)}">${icon(ic)}<span>${esc(d.name)}${d.letter ? ` <span style="opacity:.5">(${esc(d.letter)})</span>` : ''}</span>
-      ${busy ? '<div class="spin"></div>' : d.kind === 'drive' ? `<button class="eject" data-eject="${esc(d.letter)}" title="Eject">${icon('eject')}</button>` : ''}</a>`;
+      ${busy ? '<div class="spin"></div>' : d.kind === 'drive' ? `<span class="eject" role="button" tabindex="0" data-eject="${esc(d.letter)}" title="Eject">${icon('eject')}</span>` : ''}</a>`;
   }).join('');
   for (const a of $$('#devices .nav')) a.classList.toggle('on', a.dataset.view === S.view);
+  navFocusable();
 }
+$('#nav').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const t = e.target.closest('[data-eject], a.nav');
+  if (!t) return;
+  e.preventDefault();
+  e.stopPropagation();
+  t.click();
+});
 
 $('#nav').addEventListener('click', e => {
   const ej = e.target.closest('[data-eject]');
@@ -897,6 +939,8 @@ async function renameAlbum(album) {
 function applyVault(state) {
   S.vault.exists = state.exists;
   S.vault.unlocked = state.unlocked;
+  // Start the 5-minute timer the moment it unlocks, not on the next key press.
+  bumpIdle();
   S.vault.items = new Map((state.items || []).map(i => [i.id, { ...i, vault: true }]));
   if (S.view === 'hidden') queueRender();
   else $('#hidden-state').innerHTML = S.vault.exists ? icon(S.vault.unlocked ? 'unlock' : 'lock') : '';
@@ -922,7 +966,7 @@ function renderLock() {
     $('#lockform').onsubmit = async (ev) => {
       ev.preventDefault();
       const a = $('#pw1').value, b = $('#pw2').value;
-      if (a.length < 4) return lockErr('Use at least 4 characters.');
+      if (a.length < 8) return lockErr('Use at least 8 characters.');
       if (a !== b) return lockErr('The two passwords don’t match.');
       try { applyVault(await window.lb.vaultSetup(a)); render(); } catch (err) { lockErr(err.message); }
     };
@@ -972,7 +1016,7 @@ function passwordBox(title, text, isNew) {
       e.preventDefault();
       const a = $('#m-p1').value;
       if (isNew) {
-        if (a.length < 4) return ($('#m-err').textContent = 'Use at least 4 characters.');
+        if (a.length < 8) return ($('#m-err').textContent = 'Use at least 8 characters.');
         if (a !== $('#m-p2').value) return ($('#m-err').textContent = 'The two passwords don’t match.');
         closeModal(); return res(a);
       }
@@ -1094,8 +1138,11 @@ window.lb.onProgress(p => {
     $('#p-text').textContent = `${verb} ${p.label || 'files'} · ${p.done.toLocaleString()} of ${p.total.toLocaleString()}`;
     $('#p-fill').style.width = (p.total ? p.done / p.total * 100 : 0) + '%';
   }
-  if (S.view.startsWith('import')) renderTools();
+  // The toolbar only changes when an import starts or ends, so only rebuild it then.
+  if (S.view.startsWith('import') && !!p !== wasImporting) renderTools();
+  wasImporting = !!p;
 });
+let wasImporting = false;
 $('#p-cancel').onclick = () => window.lb.cancelImport();
 
 // Drag files or folders in from Explorer.
@@ -1197,7 +1244,7 @@ function renderCleanup() {
     e.hidden = false;
     const busy = st.state === 'loading' || st.state === 'downloading';
     e.innerHTML = `<div class="e">${icon('sparkle')}<h2>${busy ? 'Getting ready…' : 'Find copies and similar shots'}</h2>
-      <p>${busy ? 'Lightbox is setting up smart search. Clean Up starts as soon as it’s ready.' : 'Clean Up uses smart search to spot copies of the same photo and bursts of near-identical shots, then suggests the best one to keep. It runs on this PC.'}</p>
+      <p>${busy ? 'Lightbox is setting up smart search. Clean Up starts as soon as it’s ready.' : 'Clean Up uses smart search to spot copies of the same photo and bursts of near-identical shots, then suggests the best one to keep. It runs on this PC. Turning it on downloads about 290 MB, once.'}</p>
       ${busy ? '' : `<div class="row"><button class="btn primary" data-a="smart-on">Turn On Smart Search</button></div>`}</div>`;
     renderTools();
     return;
@@ -1282,7 +1329,7 @@ async function cleanupAll() {
   if (!ids.length) return;
   const bytes = ids.reduce((s, id) => s + (S.items.get(id)?.size || 0), 0);
   const ok = await confirmBox(`Clean up ${ids.length.toLocaleString()} photo${ids.length === 1 ? '' : 's'}?`,
-    `They move to Recently Deleted, freeing ${fmt.size(bytes)} after 30 days. The highlighted photo in each group stays.`, 'Clean Up');
+    `They move to Recently Deleted for 30 days, then to the Windows Recycle Bin. Emptying the bin frees ${fmt.size(bytes)}. The highlighted photo in each group stays.`, 'Clean Up');
   if (!ok) return;
   await window.lb.update(ids, { deleted: Date.now() });
   toast(`Moved ${ids.length.toLocaleString()} to Recently Deleted`, 'Undo', () => window.lb.update(ids, { deleted: null }), 8000);
@@ -1304,6 +1351,7 @@ function smartLine(st = S.smart) {
   }
 }
 
+let lastCleanupLoad = 0;
 function applySmart(st) {
   const was = S.smart.state;
   S.smart = st;
@@ -1329,7 +1377,9 @@ function applySmart(st) {
     if (!$('#filterbar').hidden) { const q = $('#f-q'); if (q) q.placeholder = 'Search: beach, dog, birthday cake…'; }
   }
   // Refresh Clean Up when looking finishes, and now and then while it runs.
-  if ((st.state === 'ready' && was !== 'ready') || (ready && !S.cleanup) || (st.state === 'indexing' && st.done % 400 < 16)) loadCleanup();
+  // While it's still looking at photos, refresh Clean Up every 8 seconds at most.
+  const due = st.state === 'indexing' && Date.now() - lastCleanupLoad > 8000;
+  if ((st.state === 'ready' && was !== 'ready') || (ready && !S.cleanup) || due) { lastCleanupLoad = Date.now(); loadCleanup(); }
   if (S.view === 'cleanup' && !S.cleanup) queueRender();
 }
 window.lb.onSmart(applySmart);
@@ -1400,7 +1450,7 @@ function settingsPane(id, st, theme) {
     );
   }
   if (id === 'smart') return card(
-    row('Smart search', 'Finds photos by what’s in them, like “beach”, “dog” or “birthday cake”, and spots copies for Clean Up. Runs on this PC. Nothing is uploaded.', `<button class="switch ${S.smart.state !== 'off' ? 'on' : ''}" data-s="smart" title="Smart search"></button>`),
+    row('Smart search', 'Finds photos by what’s in them, like “beach”, “dog” or “birthday cake”, and spots copies for Clean Up. Runs on this PC. Nothing is uploaded. Turning it on downloads about 290 MB, once.', `<button class="switch ${S.smart.state !== 'off' ? 'on' : ''}" data-s="smart" title="Smart search"></button>`),
     `<div class="set"><small class="p" id="smart-line">${esc(smartLine())}</small></div>`,
   );
   if (id === 'backups') return card(
@@ -1580,13 +1630,21 @@ function changePassword() {
   $('form', m).onsubmit = async (e) => {
     e.preventDefault();
     const o = $('#c-old').value, a = $('#c-1').value;
+    if (a.length < 8) return ($('#c-err').textContent = 'Use at least 8 characters.');
     if (a !== $('#c-2').value) return ($('#c-err').textContent = 'The new passwords don’t match.');
+    const btns = $$('.row button', m);
+    // Every hidden file is encrypted again, which takes a while for a big Hidden. Show how far it is.
+    const stop = window.lb.onVaultProgress(p => { $('#c-err').style.color = 'var(--fg-2)'; $('#c-err').textContent = `Re-encrypting · ${p.done.toLocaleString()} of ${p.total.toLocaleString()}`; });
     try {
       if (!S.vault.unlocked) { const r = await window.lb.vaultUnlock(o); if (!r.ok) return ($('#c-err').textContent = 'The current password is wrong.'); applyVault(r); }
+      for (const b of btns) b.disabled = true;
       await window.lb.vaultPassword(o, a);
       openSettings('hidden');
       toast('Password changed');
-    } catch (err) { $('#c-err').textContent = err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); }
+    } catch (err) {
+      $('#c-err').style.color = '';
+      $('#c-err').textContent = err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+    } finally { stop(); for (const b of btns) b.disabled = false; }
   };
 }
 $('#settings-btn').onclick = () => openSettings();
@@ -1682,9 +1740,42 @@ function load(snap) {
   render({ scroll: 'bottom' });
 }
 
+// Shown instead of the library when it can't be opened: a drive that isn't plugged in, or a
+// settings file that couldn't be read. The window always opens, so there's always a way out.
+function showLibraryError(err) {
+  S.libError = err;
+  $('#app').classList.add('lib-error');
+  const e = $('#empty');
+  e.hidden = false;
+  const where = err.path ? `<p class="path">${esc(err.path)}</p>` : '';
+  const copy = err.copy ? `<p class="small">Your old settings file was kept as <span class="path">${esc(err.copy)}</span></p>` : '';
+  e.innerHTML = `<div class="e lib-err">${icon(err.kind === 'config' ? 'gear' : 'drive')}
+    <h2>${err.kind === 'config' ? 'Lightbox lost track of your library' : 'Can’t find your library'}</h2>
+    <p>${esc(err.message)}</p>${where}${copy}
+    <div class="row">${err.kind !== 'config' ? '<button class="btn primary" data-le="retry">Try Again</button>' : ''}
+    <button class="btn ${err.kind === 'config' ? 'primary' : ''}" data-le="choose">Find My Library…</button></div>
+    <div class="err" id="le-err"></div></div>`;
+  e.onclick = async (ev) => {
+    const a = ev.target.closest('[data-le]')?.dataset.le;
+    if (!a) return;
+    try {
+      const snap = a === 'retry' ? await window.lb.retryLibrary() : await window.lb.chooseLibrary();
+      if (!snap) return;
+      e.onclick = null;
+      S.libError = null;
+      $('#app').classList.remove('lib-error');
+      start(snap);
+    } catch (err2) {
+      $('#le-err').textContent = a === 'retry' ? 'Still can’t reach it. Is the drive plugged in?' : errText(err2);
+    }
+  };
+}
+
 hydrateIcons();
-(async () => {
-  const [snap, vs, st, sm, bk] = await Promise.all([window.lb.get(), window.lb.vaultState(), window.lb.settings(), window.lb.smartStatus(), window.lb.backupList()]);
+async function start(first) {
+  const snap0 = first || await window.lb.get();
+  if (snap0.error) return showLibraryError(snap0.error);
+  const [snap, vs, st, sm, bk] = await Promise.all([first ? snap0 : Promise.resolve(snap0), window.lb.vaultState(), window.lb.settings(), window.lb.smartStatus(), window.lb.backupList()]);
   S.settings.moveImports = st.moveImports;
   S.backups = bk;
   applyVault(vs);
@@ -1693,7 +1784,9 @@ hydrateIcons();
   loaded = true;
   applySmart(sm);
   scroller.focus();
-})();
+  if (snap.damaged) toast('Your library index couldn’t be read, so Lightbox started a fresh one. The old one was kept next to it as a copy.', 'OK', () => {}, 0);
+}
+start();
 
 // Glass and theme live in the main process; the page only needs to know whether glass is on.
 const applyTheme = (t) => document.documentElement.classList.toggle('glass', !!t?.glass);

@@ -79,6 +79,9 @@ class Backups extends EventEmitter {
     let moved = false;
     for (const b of this.config.backups) {
       if (fs.existsSync(path.join(b.dir, MARKER))) continue;
+      // Only a drive-letter backup can move to another letter. A network path (\\server\share)
+      // or a long path (\\?\D:\...) stays as it is.
+      if (!/^[A-Za-z]:[\\/]/.test(b.dir)) continue;
       const rest = b.dir.slice(2);
       for (let c = 67; c <= 90; c++) {
         const dir = String.fromCharCode(c) + ':' + rest;
@@ -156,6 +159,7 @@ class Backups extends EventEmitter {
   schedule(delay = 20000) {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
+      if (!this.lib) return;
       this.locate();
       for (const b of this.config.backups) if (b.auto && fs.existsSync(path.join(b.dir, MARKER))) this.start(b.id);
     }, delay);
@@ -310,7 +314,10 @@ class Backups extends EventEmitter {
   target(b, it, ext, used) {
     const d = new Date(it.taken);
     const folder = path.join(String(d.getFullYear()), `${String(d.getMonth() + 1).padStart(2, '0')} ${MONTHS[d.getMonth()]}`);
-    const base = (it.title || it.name.replace(/\.[^.]+$/, '')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'Photo';
+    let base = (it.title || it.name.replace(/\.[^.]+$/, '')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
+    // Windows won't make a file whose name ends in a dot or space, or is CON, NUL, AUX, COM1 and so on.
+    base = base.replace(/[. ]+$/, '') || 'Photo';
+    if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i.test(base)) base += '_';
     let rel = path.join(folder, base + ext);
     for (let n = 2; used.has(rel.toLowerCase()) || fs.existsSync(path.join(b.dir, rel)); n++) rel = path.join(folder, `${base} (${n})${ext}`);
     return rel;
