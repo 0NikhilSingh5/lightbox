@@ -1145,6 +1145,18 @@ window.lb.onProgress(p => {
 let wasImporting = false;
 $('#p-cancel').onclick = () => window.lb.cancelImport();
 
+// "Add to Lightbox" from Explorer's right-click menu, or Send to. The files are imported by the
+// main process, and the new items reach the grid through lib:added like any other import.
+window.lb.onImportDone(r => {
+  if (r.error) return toast('Import failed: ' + r.error, null, null, 8000);
+  if (r.cancelled) return toast('Import stopped');
+  if (!r.total) return toast('Nothing to add. No photos or videos found.');
+  const parts = [`Added ${r.added.toLocaleString()} item${r.added === 1 ? '' : 's'}`];
+  if (r.skipped) parts.push(`${r.skipped.toLocaleString()} already there`);
+  if (r.failed) parts.push(`${r.failed.toLocaleString()} failed`);
+  toast(parts.join(' · '), r.added ? 'Show' : null, () => setView('recent'), 7000);
+});
+
 // Drag files or folders in from Explorer.
 let dragDepth = 0;
 addEventListener('dragenter', e => { if (e.dataTransfer?.types.includes('Files')) { dragDepth++; $('#drop').hidden = false; } });

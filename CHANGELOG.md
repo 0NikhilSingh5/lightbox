@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Right-click photos, videos or a folder in Explorer and choose Add to Lightbox, or use Send to.
+
 ## 0.1.1
 
 Safer and steadier. If you already have 0.1.0, this arrives on its own.
