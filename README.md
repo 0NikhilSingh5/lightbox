@@ -8,7 +8,7 @@ Open it and your photos are there. No folders to dig through.</p>
 <p align="center"><img src="docs/demo.gif" alt="Lightbox: browsing by year and month, opening a photo, smart search, Clean Up, settings"></p>
 
 <p align="center">
-  <a href="../../releases/latest"><img src="docs/icons/download.png" height="40" alt="Download for Windows"></a>&nbsp;
+  <a href="https://github.com/0NikhilSingh5/lightbox/releases/latest/download/Lightbox-Setup.exe"><img src="docs/icons/download.png" height="40" alt="Download for Windows"></a>&nbsp;
   <a href="https://lightbox.codenickk.com/"><img src="docs/icons/website.png" height="40" alt="Website"></a>&nbsp;
   <a href="docs/lightbox-demo.mp4"><img src="docs/icons/video.png" height="40" alt="Watch the video, 1 min"></a>
 </p>
@@ -70,7 +70,7 @@ Not there yet: iCloud-style sync, People and Pets, Places map, Memories, and pho
 
 ## Install
 
-Download **Lightbox-Setup** from the [latest release](../../releases/latest) and run it. It installs for your Windows user in a few seconds, no admin rights needed.
+[Download **Lightbox-Setup.exe**](https://github.com/0NikhilSingh5/lightbox/releases/latest/download/Lightbox-Setup.exe) and run it. Older versions are on the [releases page](../../releases). It installs for your Windows user in a few seconds, no admin rights needed.
 
 Windows may say the app is unrecognised because it isn't code-signed yet. Click **More info**, then **Run anyway**.
 
