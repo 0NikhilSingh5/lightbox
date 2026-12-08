@@ -338,6 +338,8 @@ class Library extends EventEmitter {
   static isWebPhoto(item) { return WEB_PHOTO.has(item.ext); }
   static isWebVideo(item) { return WEB_VIDEO.has(item.ext); }
 
+  knows(name, size) { return this.known.has(keyOf(name, size)); }
+
   // Lists the photos and videos in a folder or drive, newest first, marking ones already in the library.
   async scanSource(dir) {
     const files = [];

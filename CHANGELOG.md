@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Watched folders: pick folders like Downloads and Lightbox offers to add new photos that land there.
+
 ## 0.1.1
 
 Safer and steadier. If you already have 0.1.0, this arrives on its own.

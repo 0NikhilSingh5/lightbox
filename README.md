@@ -84,6 +84,7 @@ Needs Windows 10 or 11, 64-bit. Smart search is off until you turn it on in Sett
 - **Date and time filter.** Today, 7 days, This month, This year, or any from/to range down to the minute. Photos or videos only.
 - **Formats.** JPEG, PNG, HEIC, RAW, GIF, WebP and most video formats, using the codecs Windows already has.
 - **Backups.** Full, Small (2560 px JPEG, 1080p MP4) or Tiny (1600 px JPEG, 720p MP4). Each copy is checked, runs only add what's new, nothing is ever deleted from a backup, and it updates by itself when the drive is plugged in.
+- **Watched folders.** Pick folders like Downloads and Lightbox offers to add new photos that land there.
 - **Hidden** locks after 5 minutes idle, when the window is minimised, and when the app closes. There is no recovery if the password is lost.
 - **Help** is built in. Press F1.
 
