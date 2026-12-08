@@ -1,0 +1,251 @@
+// The Hidden album. Hidden photos and videos are encrypted and taken out of library.json,
+// so without the password there is nothing to see: no thumbnails, no names, no dates.
+//
+// <root>/.vault/
+//   meta.json        salt + a check value, to tell a right password from a wrong one
+//   index.enc        the hidden items' records (AES-256-GCM)
+//   files/<id>       originals,  AES-256-CTR, 16-byte IV first (CTR so video can seek)
+//   thumbs/<id>      thumbnails, same format
+//   previews/<id>    full-size JPEGs for HEIC/RAW, same format
+//
+// There is no recovery: forget the password and the hidden items are gone. The app says so.
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const crypto = require('crypto');
+const { pipeline } = require('stream/promises');
+const { Readable, Transform } = require('stream');
+
+const CHECK = 'lightbox-vault-v1';
+const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
+function gcmSeal(key, buf) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([c.update(buf), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), data]);
+}
+function gcmOpen(key, buf) {
+  const d = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
+  d.setAuthTag(buf.subarray(12, 28));
+  return Buffer.concat([d.update(buf.subarray(28)), d.final()]);
+}
+
+// CTR counter for byte `offset`: the IV plus offset/16 blocks, as a 128-bit big-endian add.
+function ivAt(iv, offset) {
+  const out = Buffer.from(iv);
+  let carry = BigInt(Math.floor(offset / 16));
+  for (let i = 15; i >= 0 && carry > 0n; i--) {
+    const sum = BigInt(out[i]) + (carry & 0xffn);
+    out[i] = Number(sum & 0xffn);
+    carry = (carry >> 8n) + (sum >> 8n);
+  }
+  return out;
+}
+
+class Vault {
+  constructor(root) {
+    this.dir = path.join(root, '.vault');
+    this.key = null;
+    this.items = [];
+  }
+
+  get exists() { return fs.existsSync(path.join(this.dir, 'meta.json')); }
+  get unlocked() { return !!this.key; }
+
+  async derive(password, salt) {
+    return new Promise((res, rej) => crypto.scrypt(password, salt, 32, SCRYPT, (e, k) => e ? rej(e) : res(k)));
+  }
+
+  async setup(password) {
+    if (this.exists) throw new Error('Hidden is already set up.');
+    if (!password || password.length < 4) throw new Error('Use at least 4 characters.');
+    for (const d of ['files', 'thumbs', 'previews']) await fsp.mkdir(path.join(this.dir, d), { recursive: true });
+    const salt = crypto.randomBytes(16);
+    const key = await this.derive(password, salt);
+    const meta = { v: 1, salt: salt.toString('base64'), check: gcmSeal(key, Buffer.from(CHECK)).toString('base64') };
+    await fsp.writeFile(path.join(this.dir, 'meta.json'), JSON.stringify(meta));
+    require('child_process').execFile('attrib', ['+h', this.dir], { windowsHide: true }, () => {});
+    this.key = key;
+    this.items = [];
+    await this.saveIndex();
+  }
+
+  async unlock(password) {
+    const meta = JSON.parse(await fsp.readFile(path.join(this.dir, 'meta.json'), 'utf8'));
+    const key = await this.derive(password, Buffer.from(meta.salt, 'base64'));
+    try {
+      if (gcmOpen(key, Buffer.from(meta.check, 'base64')).toString() !== CHECK) return false;
+    } catch { return false; }
+    this.key = key;
+    try { this.items = JSON.parse(gcmOpen(key, await fsp.readFile(path.join(this.dir, 'index.enc'))).toString()); }
+    catch (e) { if (e.code === 'ENOENT') this.items = []; else throw e; }
+    return true;
+  }
+
+  // Files are encrypted with the password's key, so a new password means re-encrypting them all.
+  async changePassword(oldPw, newPw) {
+    this.need();
+    if (!newPw || newPw.length < 4) throw new Error('Use at least 4 characters.');
+    const meta = JSON.parse(await fsp.readFile(path.join(this.dir, 'meta.json'), 'utf8'));
+    const oldKey = await this.derive(oldPw, Buffer.from(meta.salt, 'base64'));
+    if (!oldKey.equals(this.key)) throw new Error('The current password is wrong.');
+    const salt = crypto.randomBytes(16);
+    const newKey = await this.derive(newPw, salt);
+    for (const it of this.items) {
+      for (const d of ['files', 'thumbs', 'previews']) {
+        const f = path.join(this.dir, d, it.id);
+        if (!fs.existsSync(f)) continue;
+        await pipeline(this.decryptStream(f), this.encryptTransform(newKey, f + '.re'));
+        await fsp.rename(f + '.re', f);
+      }
+    }
+    this.key = newKey;
+    await fsp.writeFile(path.join(this.dir, 'meta.json'), JSON.stringify({ v: 1, salt: salt.toString('base64'), check: gcmSeal(newKey, Buffer.from(CHECK)).toString('base64') }));
+    await this.saveIndex();
+  }
+
+  lock() { this.key = null; this.items = []; }
+
+  async saveIndex() {
+    const tmp = path.join(this.dir, 'index.enc.tmp');
+    await fsp.writeFile(tmp, gcmSeal(this.key, Buffer.from(JSON.stringify(this.items))));
+    await fsp.rename(tmp, path.join(this.dir, 'index.enc'));
+  }
+
+  need() { if (!this.key) throw new Error('Hidden is locked.'); }
+
+  // A writable that encrypts into `file`, IV first.
+  encryptTransform(key, file) {
+    const iv = crypto.randomBytes(16);
+    const c = crypto.createCipheriv('aes-256-ctr', key, iv);
+    const out = fs.createWriteStream(file);
+    out.write(iv);
+    const t = new Transform({ transform(chunk, _, cb) { cb(null, c.update(chunk)); }, flush(cb) { cb(null, c.final()); } });
+    t.pipe(out);
+    // Resolve the pipeline only once the file is fully written.
+    const finished = new Promise((res, rej) => { out.on('finish', res); out.on('error', rej); });
+    return new (require('stream').Writable)({
+      write(chunk, enc, cb) { t.write(chunk, enc) ? cb() : t.once('drain', cb); },
+      final(cb) { t.end(); finished.then(() => cb(), cb); },
+    });
+  }
+
+  async encryptFile(src, dest) {
+    await pipeline(fs.createReadStream(src), this.encryptTransform(this.key, dest));
+  }
+  async encryptBuffer(buf, dest) {
+    await pipeline(Readable.from([buf]), this.encryptTransform(this.key, dest));
+  }
+
+  // Decrypting read stream for bytes [start, end] of the plaintext.
+  decryptStream(file, start = 0, end) {
+    const fd = fs.openSync(file, 'r');
+    const iv = Buffer.alloc(16);
+    fs.readSync(fd, iv, 0, 16, 0);
+    fs.closeSync(fd);
+    const blockStart = start - (start % 16);
+    const d = crypto.createDecipheriv('aes-256-ctr', this.key, ivAt(iv, blockStart));
+    let skip = start - blockStart;
+    const raw = fs.createReadStream(file, { start: 16 + blockStart, end: end === undefined ? undefined : 16 + end });
+    const t = new Transform({
+      transform(chunk, _, cb) {
+        let out = d.update(chunk);
+        if (skip) { const s = Math.min(skip, out.length); out = out.subarray(s); skip -= s; }
+        cb(null, out);
+      },
+    });
+    raw.on('error', e => t.destroy(e));
+    return raw.pipe(t);
+  }
+
+  async decryptToBuffer(file) {
+    const chunks = [];
+    for await (const c of this.decryptStream(file)) chunks.push(c);
+    return Buffer.concat(chunks);
+  }
+
+  sizeOf(id, kind = 'files') {
+    const f = path.join(this.dir, kind, id);
+    return fs.existsSync(f) ? fs.statSync(f).size - 16 : -1;
+  }
+  fileOf(id, kind = 'files') { return path.join(this.dir, kind, id); }
+
+  // Moves library items in: encrypt original + thumbnail (+ preview), then delete the plain files.
+  async hide(lib, ids, isWebPhoto) {
+    this.need();
+    const moved = [];
+    const all = new Set(ids);
+    for (const id of ids) { const it = lib.byId.get(id); if (it?.live) all.add(it.live); }
+    for (const id of all) {
+      const it = lib.byId.get(id);
+      if (!it) continue;
+      const src = lib.originalPath(it);
+      await this.encryptFile(src, this.fileOf(id));
+      const thumb = await lib.thumb(id);
+      if (thumb) await this.encryptFile(thumb, this.fileOf(id, 'thumbs'));
+      if (it.kind === 'photo' && !isWebPhoto(it)) {
+        const prev = await lib.preview(id);
+        if (prev) await this.encryptFile(prev, this.fileOf(id, 'previews'));
+      }
+      const rec = { ...it, hiddenAt: Date.now() };
+      delete rec.deleted;
+      this.items.push(rec);
+      await this.saveIndex();
+      for (const f of [src, thumb, path.join(lib.cache, 'previews', id + '.jpg')]) if (f) await fsp.rm(f, { force: true });
+      moved.push(id);
+    }
+    lib.dropItems(moved, true);
+    return moved;
+  }
+
+  // Decrypts items back into the library's Originals.
+  async unhide(lib, ids) {
+    this.need();
+    const all = new Set(ids);
+    for (const id of ids) { const it = this.items.find(i => i.id === id); if (it?.live) all.add(it.live); }
+    for (const id of all) {
+      const rec = this.items.find(i => i.id === id);
+      if (!rec) continue;
+      const dest = await lib.destFor(rec.name, rec.taken);
+      await pipeline(this.decryptStream(this.fileOf(id)), fs.createWriteStream(dest));
+      const thumb = this.fileOf(id, 'thumbs');
+      if (fs.existsSync(thumb)) {
+        await fsp.mkdir(path.dirname(lib.thumbFile(id)), { recursive: true });
+        await pipeline(this.decryptStream(thumb), fs.createWriteStream(lib.thumbFile(id)));
+      }
+      const item = { ...rec, file: path.relative(lib.root, dest).split(path.sep).join('/') };
+      delete item.hiddenAt;
+      this.items = this.items.filter(i => i.id !== id);
+      await this.saveIndex();
+      for (const d of ['files', 'thumbs', 'previews']) await fsp.rm(this.fileOf(id, d), { force: true });
+      lib.addItem(item);
+    }
+  }
+
+  // Deletes hidden items for good. Their plain files are already gone, so this is final.
+  async remove(lib, ids) {
+    this.need();
+    const all = new Set(ids);
+    for (const id of ids) { const it = this.items.find(i => i.id === id); if (it?.live) all.add(it.live); }
+    for (const id of all) {
+      const rec = this.items.find(i => i.id === id);
+      for (const d of ['files', 'thumbs', 'previews']) await fsp.rm(this.fileOf(id, d), { force: true });
+      if (rec) lib.forgetHiddenHash(rec.hash);
+    }
+    this.items = this.items.filter(i => !all.has(i.id));
+    await this.saveIndex();
+  }
+
+  async updateItems(ids, patch) {
+    this.need();
+    for (const it of this.items) {
+      if (!ids.includes(it.id)) continue;
+      for (const [k, v] of Object.entries(patch)) { if (v === null || v === false) delete it[k]; else it[k] = v; }
+    }
+    await this.saveIndex();
+    return this.items.filter(i => ids.includes(i.id));
+  }
+}
+
+module.exports = { Vault, ivAt };

@@ -1,0 +1,55 @@
+name: Release
+
+# Push a tag like v0.2.0 (matching "version" in package.json) to build the Windows installer
+# and publish it as a GitHub Release. Installed copies pick it up through auto-update.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ github.ref_name }}
+    # The token only goes to the three steps that talk to GitHub, never to npm ci and the
+    # install scripts it runs.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      # electron-builder uploads to the release named after package.json's version, so a tag that
+      # doesn't match would end in an empty release.
+      - run: |
+          version=$(node -p "require('./package.json').version")
+          [ "$TAG" = "v$version" ] || { echo "::error::Tag $TAG doesn't match version $version in package.json"; exit 1; }
+      - run: npm ci
+      # Make the release up front, as a draft. Left to electron-builder, its parallel uploads
+      # can each create one, and the files end up split across two releases. A re-run reuses the
+      # draft. GitHub writes the notes from the merged pull requests, under how to install.
+      - run: gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --title "Lightbox ${TAG#v}" --generate-notes --notes "$INSTALL"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INSTALL: |
+            **Download** the Lightbox-Setup installer below. It installs for your Windows user in a few seconds, no admin rights needed. Windows may say the app is unrecognised because it isn't code-signed yet. Click **More info**, then **Run anyway**.
+
+            Already installed? Lightbox updates itself.
+      - run: npx electron-builder --win --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Publish only once latest.yml, which installed copies update from, is on the draft.
+      - run: |
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          grep -qx latest.yml <<< "$assets" || { echo "::error::latest.yml is missing from release $TAG"; exit 1; }
+          gh release edit "$TAG" --draft=false --latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,439 @@
+const { app, BrowserWindow, protocol, ipcMain, dialog, shell, nativeTheme, screen } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const fsp = fs.promises;
+const { Readable } = require('stream');
+const { Library } = require('./library');
+const { Vault } = require('./vault');
+const { DeviceWatcher, listPhone, copyFromPhone } = require('./devices');
+const { Smart } = require('./smart');
+const { Backups } = require('./backup');
+const { Updates } = require('./updates');
+
+app.setAppUserModelId('app.lightbox.photos');
+if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'Lightbox Dev'));
+// For testing next to a running copy: a separate settings folder (and so a separate instance).
+if (process.env.LIGHTBOX_USERDATA) app.setPath('userData', process.env.LIGHTBOX_USERDATA);
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'lb',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+}]);
+
+const RENDERER = path.join(__dirname, 'renderer');
+const configFile = () => path.join(app.getPath('userData'), 'config.json');
+let config = {};
+let win = null;
+let lib = null;
+let vault = null;
+let smart = null;
+let backups = null;
+let busy = null; // AbortController of the running import
+const devices = new DeviceWatcher();
+const updates = new Updates();
+
+const MIME = {
+  '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.bmp': 'image/bmp', '.avif': 'image/avif', '.woff2': 'font/woff2',
+  // Chromium plays QuickTime files fine when they hold H.264 or HEVC, but only if told they're MP4.
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/webm',
+};
+
+function loadConfig() {
+  try { config = JSON.parse(fs.readFileSync(configFile(), 'utf8')); } catch { config = {}; }
+  if (!config.libraryPath) config.libraryPath = path.join(app.getPath('pictures'), 'Lightbox Library.lightbox');
+  if (config.smartSearch === undefined) config.smartSearch = true;
+}
+function saveConfig() {
+  fs.mkdirSync(path.dirname(configFile()), { recursive: true });
+  fs.writeFileSync(configFile(), JSON.stringify(config, null, 2));
+}
+
+const send = (ch, ...args) => { if (win && !win.isDestroyed()) win.webContents.send(ch, ...args); };
+
+async function openLibrary(root) {
+  if (smart) { await smart.stop(); smart = null; }
+  if (lib) { lib.flushSync(); lib.removeAllListeners(); }
+  const next = new Library(root);
+  await next.open();
+  lib = next;
+  backups?.setLibrary(lib);
+  smart = new Smart(lib, path.join(app.getPath('userData'), 'models'));
+  smart.on('status', st => send('smart:status', st));
+  if (config.smartSearch) smart.start();
+  vault = new Vault(root);
+  lib.on('added', items => send('lib:added', items));
+  lib.on('changed', items => send('lib:changed', items));
+  lib.on('removed', ids => send('lib:removed', ids));
+  lib.on('albums', albums => send('lib:albums', albums));
+  lib.on('progress', p => send('import:progress', p));
+}
+
+// ---- lb:// protocol: the app's own pages, thumbnails, and the originals (with seeking for video)
+
+function fileResponse(req, file, type) {
+  const size = fs.statSync(file).size;
+  const headers = { 'Content-Type': type || MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Accept-Ranges': 'bytes' };
+  const range = /bytes=(\d*)-(\d*)/.exec(req.headers.get('range') || '');
+  if (range && size > 0) {
+    let start = range[1] ? +range[1] : NaN;
+    let end = range[2] ? +range[2] : size - 1;
+    if (isNaN(start)) { start = Math.max(0, size - end); end = size - 1; }
+    end = Math.min(end, size - 1);
+    if (start > end) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+    return new Response(Readable.toWeb(fs.createReadStream(file, { start, end })), {
+      status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(end - start + 1) },
+    });
+  }
+  return new Response(Readable.toWeb(fs.createReadStream(file)), { status: 200, headers: { ...headers, 'Content-Length': String(size) } });
+}
+
+// Decrypted bytes of a hidden item, with ranges so hidden videos can seek too.
+function vaultResponse(req, id, kind, type) {
+  if (!vault?.unlocked) return notFound();
+  const file = vault.fileOf(id, kind);
+  const size = vault.sizeOf(id, kind);
+  if (size < 0) return notFound();
+  const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  const range = /bytes=(\d*)-(\d*)/.exec(req.headers.get('range') || '');
+  if (range && size > 0) {
+    let start = range[1] ? +range[1] : NaN;
+    let end = range[2] ? +range[2] : size - 1;
+    if (isNaN(start)) { start = Math.max(0, size - end); end = size - 1; }
+    end = Math.min(end, size - 1);
+    return new Response(Readable.toWeb(vault.decryptStream(file, start, end)), {
+      status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(end - start + 1) },
+    });
+  }
+  return new Response(Readable.toWeb(vault.decryptStream(file)), { headers: { ...headers, 'Content-Length': String(size) } });
+}
+
+const notFound = () => new Response('Not found', { status: 404 });
+
+async function handle(req) {
+  const url = new URL(req.url);
+  const id = decodeURIComponent(url.pathname.slice(1));
+  switch (url.host) {
+    case 'app': {
+      const file = path.normalize(path.join(RENDERER, id || 'index.html'));
+      if (!file.startsWith(RENDERER) || !fs.existsSync(file)) return notFound();
+      const res = fileResponse(req, file);
+      res.headers.set('Cache-Control', 'no-cache');
+      return res;
+    }
+    case 'thumb': {
+      const file = await lib.thumb(id, true);
+      if (!file) return notFound();
+      return new Response(await fsp.readFile(file), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'max-age=31536000' } });
+    }
+    case 'media': {
+      const item = lib.byId.get(id);
+      if (!item) return notFound();
+      const file = lib.originalPath(item);
+      if (!fs.existsSync(file)) return notFound();
+      return fileResponse(req, file);
+    }
+    case 'preview': {
+      const file = await lib.preview(id);
+      if (!file) return notFound();
+      return new Response(await fsp.readFile(file), { headers: { 'Content-Type': 'image/jpeg' } });
+    }
+    case 'vthumb': return vaultResponse(req, id, 'thumbs', 'image/jpeg');
+    case 'vpreview': return vaultResponse(req, id, 'previews', 'image/jpeg');
+    case 'vmedia': {
+      const rec = vault?.unlocked && vault.items.find(i => i.id === id);
+      if (!rec) return notFound();
+      return vaultResponse(req, id, 'files', MIME[rec.ext] || 'application/octet-stream');
+    }
+    case 'source': {
+      // Thumbnail of a file on a card, drive or phone that hasn't been imported.
+      const buf = await lib.sourceThumb(url.searchParams.get('p'));
+      if (!buf) return notFound();
+      return new Response(buf, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'max-age=3600' } });
+    }
+  }
+  return notFound();
+}
+
+// ---- window
+
+// Theme: System, Light or Dark. Glass blurs the desktop through the whole window (acrylic);
+// with it off, only the sidebar gets the softer Mica tint.
+function applyTheme() {
+  const source = ['light', 'dark'].includes(config.theme) ? config.theme : 'system';
+  if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source;
+  if (!win || win.isDestroyed()) return;
+  const glass = config.glass !== false;
+  win.setBackgroundMaterial(glass ? 'acrylic' : 'mica');
+  win.setTitleBarOverlay({ color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#e8e8e8' : '#1d1d1f', height: 52 });
+  send('theme', themeState());
+}
+const themeState = () => ({ theme: config.theme || 'system', glass: config.glass !== false });
+nativeTheme.on('updated', () => applyTheme());
+
+function createWindow() {
+  nativeTheme.themeSource = ['light', 'dark'].includes(config.theme) ? config.theme : 'system';
+  const dark = nativeTheme.shouldUseDarkColors;
+  const b = config.bounds;
+  const visible = b && screen.getAllDisplays().some(d => {
+    const a = d.workArea;
+    return b.x < a.x + a.width - 100 && b.x + b.width > a.x + 100 && b.y >= a.y - 10 && b.y < a.y + a.height - 100;
+  });
+  win = new BrowserWindow({
+    ...(visible ? b : { width: 1440, height: 920 }),
+    minWidth: 760,
+    minHeight: 500,
+    title: 'Lightbox',
+    icon: path.join(RENDERER, 'icon.png'),
+    show: false,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#00000000', symbolColor: dark ? '#e8e8e8' : '#1d1d1f', height: 52 },
+    backgroundMaterial: config.glass !== false ? 'acrylic' : 'mica',
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+  if (config.maximized) win.maximize();
+  win.once('ready-to-show', () => win.show());
+  win.loadURL('lb://app/index.html');
+
+  const remember = () => {
+    if (!win || win.isDestroyed()) return;
+    config.maximized = win.isMaximized();
+    if (!config.maximized && !win.isMinimized() && !win.isFullScreen()) config.bounds = win.getBounds();
+  };
+  win.on('resize', remember);
+  win.on('move', remember);
+  win.on('close', () => { remember(); saveConfig(); });
+  win.on('minimize', () => { vault?.lock(); send('vault:locked'); });
+  win.on('enter-full-screen', () => send('win:fullscreen', true));
+  win.on('leave-full-screen', () => send('win:fullscreen', false));
+  win.on('closed', () => { win = null; });
+
+  // Links in the app never navigate the window.
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', e => e.preventDefault());
+}
+
+// ---- IPC
+
+const sources = new Map();
+// Files on cards and USB drives are always copied, never moved, so the camera keeps its copy.
+const isRemovable = (p) => !!p && devices.devices.some(d => d.kind === 'drive' && p.toUpperCase().startsWith(d.path.toUpperCase())); // scan token -> { kind, device, files }
+
+function ipc() {
+  ipcMain.handle('lib:get', () => ({ ...lib.snapshot(), devices: devices.devices, importing: lib.importing }));
+  ipcMain.handle('lib:update', (_, ids, patch) => {
+    const allowed = {};
+    for (const k of ['fav', 'deleted', 'title', 'taken', 'rot']) if (k in patch) allowed[k] = patch[k];
+    lib.update(ids, allowed);
+  });
+  // Hidden
+  const vaultState = () => ({ exists: vault.exists, unlocked: vault.unlocked, items: vault.unlocked ? vault.items : [] });
+  ipcMain.handle('vault:state', vaultState);
+  ipcMain.handle('vault:setup', async (_, pw) => { await vault.setup(pw); return vaultState(); });
+  ipcMain.handle('vault:unlock', async (_, pw) => { const ok = await vault.unlock(pw); return { ok, ...vaultState() }; });
+  ipcMain.handle('vault:lock', () => { vault.lock(); return vaultState(); });
+  ipcMain.handle('vault:password', (_, oldPw, newPw) => vault.changePassword(oldPw, newPw));
+  ipcMain.handle('vault:hide', async (_, ids) => { await vault.hide(lib, ids, Library.isWebPhoto); return vaultState(); });
+  ipcMain.handle('vault:unhide', async (_, ids) => { await vault.unhide(lib, ids); return vaultState(); });
+  ipcMain.handle('vault:remove', async (_, ids) => { await vault.remove(lib, ids); return vaultState(); });
+  ipcMain.handle('vault:update', async (_, ids, patch) => {
+    const allowed = {};
+    for (const k of ['fav', 'title', 'taken', 'rot']) if (k in patch) allowed[k] = patch[k];
+    await vault.updateItems(ids, allowed);
+    return vaultState();
+  });
+
+  ipcMain.handle('lib:purge', (_, ids) => lib.purge(ids));
+  ipcMain.handle('album:create', (_, name, ids) => lib.albumCreate(name, ids));
+  ipcMain.handle('album:update', (_, id, patch) => lib.albumUpdate(id, patch));
+  ipcMain.handle('album:delete', (_, id) => lib.albumDelete(id));
+  ipcMain.handle('thumb:put', (_, id, b64, ar) => lib.putThumb(id, b64, ar));
+
+  ipcMain.handle('item:reveal', (_, id) => { const it = lib.byId.get(id); if (it) shell.showItemInFolder(lib.originalPath(it)); });
+  ipcMain.handle('item:open', (_, id) => { const it = lib.byId.get(id); if (it) return shell.openPath(lib.originalPath(it)); });
+  ipcMain.handle('item:source-reveal', (_, p) => shell.showItemInFolder(p));
+
+  ipcMain.handle('export', async (_, ids) => {
+    const r = await dialog.showOpenDialog(win, { title: 'Export originals to', properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled) return 0;
+    let n = 0;
+    for (const id of ids) {
+      const it = lib.byId.get(id);
+      if (!it) continue;
+      const ext = path.extname(it.name), base = it.name.slice(0, -ext.length || undefined);
+      let dest = path.join(r.filePaths[0], it.name);
+      for (let k = 2; fs.existsSync(dest); k++) dest = path.join(r.filePaths[0], `${base} (${k})${ext}`);
+      await fsp.copyFile(lib.originalPath(it), dest);
+      n++;
+    }
+    shell.openPath(r.filePaths[0]);
+    return n;
+  });
+
+  ipcMain.handle('import:pick', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Import from folder', properties: ['openDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  });
+
+  // Lists what's on a source. Phones return file names only; their files are copied at import time.
+  ipcMain.handle('import:scan', async (_, src) => {
+    const token = Math.random().toString(36).slice(2);
+    if (src.kind === 'phone') {
+      const files = await listPhone(src.device);
+      const list = files.map((f, i) => ({
+        key: String(i), name: f.name, size: f.size, mtime: f.mtime, trail: f.trail, path: f.spath,
+        kind: /\.(mp4|mov|m4v|3gp)$/i.test(f.name) ? 'video' : 'photo',
+        known: lib.known.has(f.name.toLowerCase() + ':' + f.size),
+      }));
+      list.sort((a, b) => b.mtime - a.mtime);
+      sources.set(token, { kind: 'phone', device: src.device, files: list });
+      return { token, files: list };
+    }
+    const files = await lib.scanSource(src.path);
+    const list = files.map(f => ({ ...f, key: f.path }));
+    sources.set(token, { kind: 'folder', files: list });
+    return { token, files: list };
+  });
+
+  ipcMain.handle('import:run', async (_, token, keys, label, move) => {
+    const src = sources.get(token);
+    if (!src) throw new Error('That source is gone. Open it again.');
+    if (busy) throw new Error('An import is already running.');
+    const want = new Set(keys);
+    const picked = src.files.filter(f => want.has(f.key));
+    busy = new AbortController();
+    try {
+      if (src.kind === 'phone') {
+        const staging = path.join(lib.cache, 'staging', String(Date.now()));
+        const staged = [];
+        send('import:progress', { label, phase: 'copy', total: picked.length, done: 0, added: 0 });
+        await copyFromPhone(src.device, picked, staging, p => {
+          if (p.ok) staged.push(path.join(staging, p.name));
+          send('import:progress', { label, phase: 'copy', total: picked.length, done: p.i, added: 0 });
+        }, busy.signal);
+        if (busy.signal.aborted) return { cancelled: true };
+        const res = await lib.importFiles(staged, { move: true, label });
+        fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
+        return { ...res, failed: res.failed + (picked.length - staged.length) };
+      }
+      const job = lib.importFiles(picked.map(f => f.path), { label, move: !!move && !isRemovable(picked[0]?.path) });
+      busy.signal.addEventListener('abort', () => { if (lib.importing) lib.importing.cancelled = true; });
+      return await job;
+    } finally {
+      busy = null;
+      backups.schedule();
+      for (const f of src.files) if (want.has(f.key)) f.known = true;
+    }
+  });
+
+  ipcMain.handle('import:paths', async (_, paths, move) => {
+    if (busy) throw new Error('An import is already running.');
+    const files = [];
+    for (const p of paths) {
+      const st = await fsp.stat(p).catch(() => null);
+      if (!st) continue;
+      if (st.isDirectory()) files.push(...(await lib.scanSource(p)).map(f => f.path));
+      else files.push(p);
+    }
+    busy = new AbortController();
+    busy.signal.addEventListener('abort', () => { if (lib.importing) lib.importing.cancelled = true; });
+    try { return await lib.importFiles(files, { label: 'Dropped files', move: !!move && !isRemovable(files[0]) }); } finally { busy = null; backups.schedule(); }
+  });
+
+  ipcMain.handle('import:cancel', () => busy?.abort());
+  ipcMain.handle('import:eject', async (_, letter) => {
+    // Same as "Eject" in Explorer's right-click menu.
+    const { execFile } = require('child_process');
+    const ps = `(New-Object -ComObject Shell.Application).Namespace(17).ParseName('${letter.replace(/[^A-Z:]/gi, '')}').InvokeVerb('Eject')`;
+    await new Promise(r => execFile('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true }, () => r()));
+  });
+
+  // Smart search and Clean Up
+  ipcMain.handle('smart:status', () => smart.status());
+  ipcMain.handle('smart:search', (_, q) => smart.search(q));
+  ipcMain.handle('smart:groups', () => smart.groups());
+  ipcMain.handle('smart:set', async (_, on) => {
+    config.smartSearch = !!on;
+    saveConfig();
+    if (on) { await smart.stop(true); smart.start(); } else await smart.stop();
+    return smart.status();
+  });
+  ipcMain.handle('cleanup:keep', (_, key) => lib.cleanupKeep(key));
+
+  // Backups
+  ipcMain.handle('backup:list', () => { backups.locate(); return backups.list(); });
+  ipcMain.handle('backup:estimate', () => backups.estimate());
+  ipcMain.handle('backup:pick', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Back up to', properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled) return null;
+    const dir = r.filePaths[0];
+    return { dir, free: await backups.freeSpace(dir), sameDrive: path.parse(dir).root.toUpperCase() === path.parse(lib.root).root.toUpperCase() };
+  });
+  ipcMain.handle('backup:add', (_, dir, kind) => backups.add(dir, kind));
+  ipcMain.handle('backup:remove', (_, id) => backups.remove(id));
+  ipcMain.handle('backup:run', (_, id) => { backups.locate(); backups.start(id); });
+  ipcMain.handle('backup:cancel', () => backups.cancel());
+  ipcMain.handle('backup:set', (_, id, patch) => {
+    const b = config.backups.find(x => x.id === id);
+    if (b && 'auto' in patch) b.auto = !!patch.auto;
+    saveConfig();
+    backups.changed();
+  });
+  ipcMain.handle('backup:reveal', (_, id) => { const b = config.backups.find(x => x.id === id); if (b) shell.openPath(b.dir); });
+
+  ipcMain.handle('library:choose', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose where the library lives, or open an existing one', properties: ['openDirectory', 'createDirectory'], defaultPath: config.libraryPath });
+    if (r.canceled) return null;
+    // Picking a drive or an ordinary folder makes a library inside it, not out of it.
+    let dir = r.filePaths[0];
+    const isLibrary = /\.lightbox$/i.test(dir) || fs.existsSync(path.join(dir, 'database', 'library.json'));
+    if (!isLibrary) dir = path.join(dir, 'Lightbox Library.lightbox');
+    config.libraryPath = dir;
+    saveConfig();
+    await openLibrary(config.libraryPath);
+    return lib.snapshot();
+  });
+  ipcMain.handle('library:reveal', () => shell.openPath(lib.root));
+  ipcMain.handle('settings:get', () => ({ libraryPath: lib.root, moveImports: config.moveImports !== false, version: app.getVersion(), update: updates.ready }));
+  ipcMain.handle('update:install', () => updates.install());
+  ipcMain.handle('theme:get', () => themeState());
+  ipcMain.handle('theme:set', (_, p) => {
+    if (['system', 'light', 'dark'].includes(p?.theme)) config.theme = p.theme;
+    if (typeof p?.glass === 'boolean') config.glass = p.glass;
+    saveConfig();
+    applyTheme();
+    return themeState();
+  });
+  ipcMain.handle('settings:set', (_, patch) => { if ('moveImports' in patch) config.moveImports = !!patch.moveImports; saveConfig(); });
+}
+
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+
+app.whenReady().then(async () => {
+  loadConfig();
+  saveConfig();
+  backups = new Backups(config, saveConfig);
+  await openLibrary(process.env.LIGHTBOX_LIBRARY || config.libraryPath);
+  backups.on('list', list => send('backup:list', list));
+  backups.on('progress', p => send('backup:progress', p));
+  backups.on('done', r => send('backup:done', r));
+  backups.schedule(15000);
+  protocol.handle('lb', req => handle(req).catch(e => new Response(String(e.message), { status: 500 })));
+  ipc();
+  devices.on('change', list => { send('devices', list); if (backups.locate() || list.length) backups.schedule(8000); });
+  devices.start();
+  createWindow();
+  updates.on('ready', v => send('update:ready', v));
+  updates.start();
+});
+
+app.on('window-all-closed', () => app.quit());
+app.on('before-quit', () => { devices.stop(); busy?.abort(); backups?.cancel(); smart?.stop(); lib?.flushSync(); });

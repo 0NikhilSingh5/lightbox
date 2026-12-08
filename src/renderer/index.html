@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' lb:; img-src 'self' lb: data: blob:; media-src lb: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>Lightbox</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="settings.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="side-drag"><img src="icon.svg" alt=""><b>Lightbox</b></div>
+    <nav id="nav">
+      <div class="sec">Photos</div>
+      <a class="nav" data-view="library"><i data-icon="library"></i><span>Library</span></a>
+      <a class="nav" data-view="favorites"><i data-icon="heart"></i><span>Favourites</span></a>
+      <a class="nav" data-view="recent"><i data-icon="clock"></i><span>Recently Added</span></a>
+      <a class="nav" data-view="videos"><i data-icon="video"></i><span>Videos</span></a>
+      <a class="nav" data-view="screenshots"><i data-icon="screenshot"></i><span>Screenshots</span></a>
+      <a class="nav" data-view="cleanup"><i data-icon="sparkle"></i><span>Clean Up</span><em id="cleanup-count"></em></a>
+      <a class="nav" data-view="hidden"><i data-icon="lock"></i><span>Hidden</span><em class="lock-state" id="hidden-state"></em></a>
+      <a class="nav" data-view="deleted"><i data-icon="trash"></i><span>Recently Deleted</span></a>
+      <div class="sec">Albums <button class="sec-btn" id="new-album" title="New album"><i data-icon="plus"></i></button></div>
+      <div id="albums"></div>
+      <div class="sec">Import</div>
+      <div id="devices"></div>
+      <a class="nav" data-action="import-folder"><i data-icon="folder"></i><span>From a folder…</span></a>
+    </nav>
+    <div id="side-foot">
+      <div id="progress" hidden>
+        <div class="p-row"><span id="p-text"></span><button id="p-cancel" title="Stop import"><i data-icon="x"></i></button></div>
+        <div class="p-bar"><div id="p-fill"></div></div>
+      </div>
+      <div id="bprogress" class="sub-progress" hidden>
+        <div class="p-row"><span id="b-text"></span><button id="b-cancel" title="Stop backup"><i data-icon="x"></i></button></div>
+        <div class="p-bar"><div id="b-fill" class="fill"></div></div>
+      </div>
+      <div id="sprogress" class="sub-progress" hidden>
+        <div class="p-row"><span id="s-text"></span></div>
+        <div class="p-bar"><div id="s-fill" class="fill"></div></div>
+      </div>
+      <div class="foot-row">
+        <button class="nav foot-btn" id="settings-btn"><i data-icon="gear"></i><span>Settings</span></button>
+        <button class="foot-help" id="help-btn" title="Help (F1)">?</button>
+      </div>
+    </div>
+  </aside>
+
+  <main id="main">
+    <div id="scroller" tabindex="0">
+      <div id="canvas"></div>
+      <div id="cards"></div>
+    </div>
+    <header id="toolbar">
+      <div class="tb-title"><h1 id="title"></h1><p id="subtitle"></p></div>
+      <div class="tb-center"><div class="seg" id="scale">
+        <button data-scale="years">Years</button><button data-scale="months">Months</button><button data-scale="all">All Photos</button>
+      </div></div>
+      <div class="tb-tools" id="tools"></div>
+      <div id="filterbar" hidden></div>
+    </header>
+    <div id="banner" hidden></div>
+    <div id="empty" hidden></div>
+  </main>
+</div>
+
+<div id="viewer" hidden>
+  <div class="v-back"></div>
+  <div class="v-stage" id="v-stage"></div>
+  <header class="v-bar">
+    <button class="icon-btn" id="v-close" title="Back (Esc)"><i data-icon="chevL"></i></button>
+    <div class="v-title"><b id="v-date"></b><span id="v-time"></span></div>
+    <div class="v-tools">
+      <span id="v-zoom" class="v-zoomlabel"></span>
+      <button class="icon-btn" id="v-live" title="Play Live Photo" hidden><i data-icon="live"></i></button>
+      <button class="icon-btn" id="v-fav" title="Favourite (.)"><i data-icon="heart"></i></button>
+      <button class="icon-btn" id="v-info" title="Info (I)"><i data-icon="info"></i></button>
+      <button class="icon-btn" id="v-more" title="More"><i data-icon="more"></i></button>
+      <button class="icon-btn" id="v-del" title="Delete (Del)"><i data-icon="trash"></i></button>
+    </div>
+  </header>
+  <button class="v-nav prev" id="v-prev" title="Previous (←)"><i data-icon="chevL"></i></button>
+  <button class="v-nav next" id="v-next" title="Next (→)"><i data-icon="chevR"></i></button>
+  <aside id="v-panel"></aside>
+</div>
+
+<div id="menu" hidden></div>
+<div id="modal" hidden></div>
+<div id="toasts"></div>
+<div id="drop" hidden><div><i data-icon="download"></i><b>Drop to import</b><span>Photos and videos are copied into your library</span></div></div>
+</body>
+</html>

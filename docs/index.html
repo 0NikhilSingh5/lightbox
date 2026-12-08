@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lightbox: the photo library Windows never had</title>
+<meta name="description" content="A calm, private photo library for Windows. Every photo in one place, sorted by when it happened. Offline smart search, Clean Up for copies, and backups that open anywhere. Free and open source.">
+<meta property="og:title" content="Lightbox: the photo library Windows never had">
+<meta property="og:description" content="Every photo in one place, sorted by when it happened. Offline smart search, Clean Up, and backups that open anywhere. Free and open source.">
+<meta property="og:image" content="https://0nikhilsingh5.github.io/lightbox/screens/library.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b0b0d">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+:root {
+  --bg: #0b0b0d;
+  --bg-2: #141417;
+  --card: rgba(255, 255, 255, .045);
+  --line: rgba(255, 255, 255, .09);
+  --fg: #f4f4f6;
+  --fg-2: #a9a9b2;
+  --fg-3: #6f6f78;
+  --accent: #f29a1f;
+  --accent-2: #ffd25a;
+  --grad: linear-gradient(135deg, #ffd25a 0%, #f29a1f 45%, #e06f16 100%);
+  --display: "Segoe UI Variable Display", "SF Pro Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --text: "Segoe UI Variable Text", "SF Pro Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --wrap: 1180px;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 var(--text); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+img, video { display: block; max-width: 100%; }
+a { color: inherit; }
+.wrap { width: min(var(--wrap), calc(100% - 48px)); margin: 0 auto; }
+.grad { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.eyebrow { display: inline-block; font: 600 13px/1 var(--text); letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin-bottom: 18px; }
+h1, h2, h3 { font-family: var(--display); margin: 0; letter-spacing: -.02em; }
+h2 { font-size: clamp(34px, 5vw, 60px); line-height: 1.05; font-weight: 700; }
+h3 { font-size: 24px; line-height: 1.2; font-weight: 650; }
+.lead { font-size: clamp(18px, 2vw, 21px); color: var(--fg-2); max-width: 640px; }
+section { position: relative; padding: 110px 0; }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; gap: 10px; height: 52px; padding: 0 26px; border-radius: 999px; font: 600 16px var(--text); text-decoration: none; transition: transform .25s var(--ease), box-shadow .25s, background .2s; }
+.btn svg { width: 19px; height: 19px; }
+.btn.primary { background: var(--grad); color: #1a1205; box-shadow: 0 10px 40px -10px rgba(242, 154, 31, .7); }
+.btn.primary:hover { transform: translateY(-2px); box-shadow: 0 16px 50px -10px rgba(242, 154, 31, .85); }
+.btn.ghost { background: rgba(255, 255, 255, .07); border: 1px solid var(--line); }
+.btn.ghost:hover { background: rgba(255, 255, 255, .12); }
+.small-note { font-size: 13.5px; color: var(--fg-3); margin-top: 16px; }
+
+/* Nav */
+nav.top { position: fixed; inset: 0 0 auto; z-index: 50; transition: background .3s, border-color .3s; border-bottom: 1px solid transparent; }
+nav.top.solid { background: rgba(11, 11, 13, .72); backdrop-filter: blur(24px) saturate(1.6); -webkit-backdrop-filter: blur(24px) saturate(1.6); border-color: var(--line); }
+nav.top .wrap { display: flex; align-items: center; height: 64px; gap: 28px; }
+.brand { display: flex; align-items: center; gap: 10px; font: 650 18px var(--display); text-decoration: none; }
+.brand img { width: 28px; height: 28px; }
+nav.top .links { display: flex; gap: 26px; margin-left: auto; font-size: 14.5px; }
+nav.top .links a { text-decoration: none; color: var(--fg-2); transition: color .2s; }
+nav.top .links a:hover { color: var(--fg); }
+nav.top .btn { height: 36px; padding: 0 16px; font-size: 14px; }
+
+/* Hero */
+.hero { padding: 128px 0 40px; text-align: center; overflow: hidden; }
+.glow { position: absolute; border-radius: 50%; filter: blur(110px); opacity: .55; pointer-events: none; }
+.glow.a { width: 720px; height: 520px; background: #f29a1f; top: -260px; left: 50%; transform: translateX(-70%); opacity: .35; }
+.glow.b { width: 560px; height: 460px; background: #b8406f; top: -120px; left: 50%; transform: translateX(10%); opacity: .28; }
+.glow.c { width: 700px; height: 420px; background: #3b5bdb; top: 520px; left: 50%; transform: translateX(-50%); opacity: .18; }
+.hero-icon { width: 104px; height: 104px; margin: 0 auto 30px; filter: drop-shadow(0 18px 40px rgba(242, 154, 31, .45)); animation: float 6s ease-in-out infinite; }
+@keyframes float { 50% { transform: translateY(-8px); } }
+.hero h1 { font-size: clamp(46px, 8.4vw, 104px); line-height: .98; font-weight: 750; letter-spacing: -.035em; }
+.hero .lead { margin: 26px auto 38px; }
+.hero .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+.stage { perspective: 2000px; margin-top: 60px; }
+.window { position: relative; border-radius: 16px; overflow: hidden; background: #000; box-shadow: 0 0 0 1px rgba(255, 255, 255, .12), 0 50px 120px -20px rgba(0, 0, 0, .9), 0 30px 80px -30px rgba(242, 154, 31, .35); transform-origin: 50% 0; will-change: transform; }
+.window video, .window img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; }
+.window::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12); pointer-events: none; }
+.chips { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 44px; }
+.chip { font-size: 14px; color: var(--fg-2); padding: 7px 14px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); }
+
+/* Story */
+.story { padding-top: 120px; }
+.story .grid { display: grid; grid-template-columns: 1fr 1.1fr; gap: 80px; align-items: start; }
+.story .text p { color: var(--fg-2); font-size: 19px; margin: 0 0 20px; }
+.story .text p strong { color: var(--fg); font-weight: 600; }
+.story .sig { margin-top: 28px; font: 600 15px var(--text); color: var(--fg); }
+.story .sig span { color: var(--fg-3); font-weight: 400; }
+.mess { position: relative; height: 520px; }
+.mess .f { position: absolute; display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 12px; background: rgba(30, 30, 34, .9); border: 1px solid var(--line); font: 14px/1.2 "Cascadia Mono", Consolas, ui-monospace, monospace; color: var(--fg-2); white-space: nowrap; box-shadow: 0 20px 40px -16px rgba(0, 0, 0, .8); transition: transform 1.2s var(--ease), opacity 1s; }
+.mess .f svg { width: 18px; height: 18px; color: #e8b64a; flex: none; }
+.mess .f.dup { color: #ff8a80; }
+.mess .f.dup svg { color: #ff8a80; }
+
+/* Problems -> answers */
+.pa { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 64px; }
+.pa .card { padding: 30px; border-radius: 22px; background: var(--card); border: 1px solid var(--line); }
+.pa .q { font-size: 15px; color: var(--fg-3); margin: 0 0 12px; text-decoration: line-through; text-decoration-color: rgba(255, 95, 87, .6); }
+.pa .a { font: 600 19px/1.4 var(--display); margin: 0; }
+.pa .a em { font-style: normal; color: var(--accent); }
+
+/* Feature rows */
+.feature { display: grid; grid-template-columns: 1fr 1.35fr; gap: 72px; align-items: center; padding: 56px 0; }
+.feature.flip { grid-template-columns: 1.35fr 1fr; }
+.feature.flip .copy { order: 2; }
+.feature .copy p { color: var(--fg-2); margin: 18px 0 0; }
+.feature .copy ul { list-style: none; padding: 0; margin: 22px 0 0; }
+.feature .copy li { position: relative; padding-left: 28px; margin: 10px 0; color: var(--fg-2); }
+.feature .copy li::before { content: ""; position: absolute; left: 0; top: 9px; width: 14px; height: 8px; border-left: 2px solid var(--accent); border-bottom: 2px solid var(--accent); transform: rotate(-45deg); }
+.feature .copy li b { color: var(--fg); font-weight: 600; }
+.shot { position: relative; border-radius: 14px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255, 255, 255, .1), 0 40px 90px -30px rgba(0, 0, 0, .9); }
+.shot img { width: 100%; }
+
+/* Search demo pill */
+.searchbar { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 14px 22px; min-width: 300px; border-radius: 999px; background: rgba(20, 20, 24, .72); backdrop-filter: blur(20px) saturate(1.6); -webkit-backdrop-filter: blur(20px) saturate(1.6); border: 1px solid rgba(255, 255, 255, .16); font: 500 19px var(--text); box-shadow: 0 20px 50px -10px rgba(0, 0, 0, .7); }
+.searchbar svg { width: 20px; height: 20px; color: var(--accent); flex: none; }
+.searchbar .caret { display: inline-block; width: 2px; height: 22px; background: var(--accent); margin-left: 2px; vertical-align: -4px; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+/* Big numbers */
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+.stat { padding: 34px 28px; border-radius: 22px; background: var(--card); border: 1px solid var(--line); }
+.stat b { display: block; font: 750 clamp(34px, 4vw, 52px)/1 var(--display); letter-spacing: -.03em; margin-bottom: 12px; }
+.stat span { color: var(--fg-2); font-size: 15px; }
+
+/* Backups */
+.kinds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 60px; }
+.kind { padding: 32px; border-radius: 22px; background: var(--card); border: 1px solid var(--line); display: flex; flex-direction: column; }
+.kind h3 { font-size: 22px; }
+.kind p { color: var(--fg-2); font-size: 15.5px; margin: 12px 0 26px; flex: 1; }
+.bar { height: 10px; border-radius: 5px; background: rgba(255, 255, 255, .07); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: inherit; background: var(--grad); width: 0; transition: width 1.6s var(--ease); }
+.in .bar i { width: var(--w); }
+.kind small { display: block; margin-top: 10px; color: var(--fg-3); font-size: 13.5px; }
+.shrink { margin-top: 26px; padding: 30px 34px; border-radius: 22px; background: linear-gradient(120deg, rgba(242, 154, 31, .14), rgba(184, 64, 111, .1)); border: 1px solid rgba(242, 154, 31, .25); display: flex; align-items: center; gap: 30px; flex-wrap: wrap; }
+.shrink .n { font: 750 clamp(30px, 4.4vw, 54px)/1 var(--display); letter-spacing: -.03em; white-space: nowrap; }
+.shrink .n .arrow { color: var(--accent); margin: 0 .2em; }
+.shrink p { margin: 0; color: var(--fg-2); flex: 1; min-width: 240px; }
+
+/* Hidden */
+.vault { position: relative; border-radius: 22px; overflow: hidden; aspect-ratio: 16 / 10; box-shadow: 0 0 0 1px rgba(255, 255, 255, .1), 0 40px 90px -30px rgba(0, 0, 0, .9); }
+.vault img { width: 100%; height: 100%; object-fit: cover; filter: blur(22px) saturate(1.3); transform: scale(1.15); }
+.vault .lock { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 16px; background: rgba(0, 0, 0, .3); text-align: center; }
+.vault .lock svg { width: 74px; height: 74px; color: #fff; filter: drop-shadow(0 8px 24px rgba(0, 0, 0, .5)); }
+.vault .lock b { font: 650 22px var(--display); }
+.vault .lock .dots { display: flex; gap: 10px; justify-content: center; }
+.vault .lock .dots i { width: 12px; height: 12px; border-radius: 50%; background: rgba(255, 255, 255, .9); animation: dot 2.4s infinite; }
+.vault .lock .dots i:nth-child(2) { animation-delay: .15s; } .vault .lock .dots i:nth-child(3) { animation-delay: .3s; } .vault .lock .dots i:nth-child(4) { animation-delay: .45s; }
+@keyframes dot { 0%, 100% { opacity: .25; } 30%, 70% { opacity: 1; } }
+
+/* Gallery of small features */
+.mini { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 60px; }
+.mini .card { padding: 28px; border-radius: 20px; background: var(--card); border: 1px solid var(--line); }
+.mini .card svg { width: 28px; height: 28px; color: var(--accent); margin-bottom: 16px; }
+.mini .card h3 { font-size: 19px; }
+.mini .card p { color: var(--fg-2); font-size: 15px; margin: 8px 0 0; }
+
+/* Mac table */
+.compare { margin-top: 56px; border-radius: 22px; overflow: hidden; border: 1px solid var(--line); background: var(--card); }
+.compare table { width: 100%; border-collapse: collapse; font-size: 16px; }
+.compare th, .compare td { text-align: left; padding: 17px 26px; border-top: 1px solid var(--line); }
+.compare thead th { border-top: 0; font: 600 13px var(--text); letter-spacing: .1em; text-transform: uppercase; color: var(--fg-3); background: rgba(255, 255, 255, .03); }
+.compare td:first-child { color: var(--fg-2); width: 38%; }
+.compare td .y { color: var(--accent); font-weight: 600; margin-right: 8px; }
+.compare td .soon { color: var(--fg-3); }
+.next { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px; align-items: center; color: var(--fg-3); font-size: 15px; }
+
+/* Download */
+.download { text-align: center; padding: 160px 0 150px; overflow: hidden; }
+.download .hero-icon { width: 120px; height: 120px; }
+.download h2 { font-size: clamp(40px, 6.4vw, 80px); }
+.download .lead { margin: 22px auto 40px; }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin: 70px auto 0; max-width: 960px; text-align: left; }
+.steps div { padding: 24px; border-radius: 18px; background: var(--card); border: 1px solid var(--line); color: var(--fg-2); font-size: 15px; }
+.steps b { display: block; color: var(--fg); font: 650 17px var(--display); margin-bottom: 6px; }
+.steps .n { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--grad); color: #1a1205; font: 700 13px var(--text); margin-bottom: 12px; }
+
+footer { border-top: 1px solid var(--line); padding: 40px 0 60px; color: var(--fg-3); font-size: 14px; }
+footer .wrap { display: flex; gap: 20px 40px; flex-wrap: wrap; justify-content: space-between; }
+footer a { color: var(--fg-2); }
+footer p { margin: 0; max-width: 640px; }
+
+/* Reveal on scroll */
+.r { opacity: 0; transform: translateY(36px); transition: opacity .9s var(--ease), transform .9s var(--ease); }
+.r.in { opacity: 1; transform: none; }
+.r.d1 { transition-delay: .08s; } .r.d2 { transition-delay: .16s; } .r.d3 { transition-delay: .24s; }
+
+@media (max-width: 900px) {
+  section { padding: 90px 0; }
+  nav.top .links { display: none; }
+  nav.top .btn { margin-left: auto; }
+  .story .grid, .feature, .feature.flip { grid-template-columns: 1fr; gap: 40px; }
+  .feature.flip .copy { order: 0; }
+  .mess { height: 400px; }
+  .pa, .kinds, .mini, .steps { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: 1fr 1fr; }
+  .compare th, .compare td { padding: 14px 16px; font-size: 14.5px; }
+  .searchbar { min-width: 0; font-size: 16px; padding: 10px 16px; bottom: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .r { opacity: 1; transform: none; }
+  .bar i { width: var(--w); }
+}
+</style>
+</head>
+<body>
+
+<nav class="top" id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="icon.svg" alt="">Lightbox</a>
+    <div class="links">
+      <a href="#why">Why</a>
+      <a href="#features">Features</a>
+      <a href="#backups">Backups</a>
+      <a href="#mac">Compared to Mac</a>
+      <a href="https://github.com/0NikhilSingh5/lightbox">GitHub</a>
+    </div>
+    <a class="btn primary" href="#download">Download</a>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="glow a"></div><div class="glow b"></div><div class="glow c"></div>
+  <div class="wrap">
+    <img class="hero-icon r" src="icon.svg" alt="Lightbox">
+    <h1 class="r d1">The photo library<br><span class="grad">Windows never had.</span></h1>
+    <p class="lead r d2">Every photo and video in one calm place, sorted by when it happened. Open the app and they’re just there. No folders, no accounts, no cloud.</p>
+    <div class="cta r d3">
+      <a class="btn primary" href="https://github.com/0NikhilSingh5/lightbox/releases/latest">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.4 4.5v7H3zm8.4-1.1L21 3v8.5h-9.6zM3 12.5h7.4v7L3 18.5zm8.4 0H21V21l-9.6-1.4z"/></svg>
+        Download for Windows</a>
+      <a class="btn ghost" href="https://github.com/0NikhilSingh5/lightbox">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.7c-2.8.6-3.4-1.2-3.4-1.2-.4-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.2-.3-4.6-1.1-4.6-5a3.9 3.9 0 0 1 1-2.7c-.1-.3-.5-1.3.1-2.7 0 0 .8-.3 2.8 1a9.6 9.6 0 0 1 5 0c1.9-1.3 2.8-1 2.8-1 .5 1.4.2 2.4.1 2.7a3.9 3.9 0 0 1 1 2.7c0 3.9-2.4 4.7-4.6 5 .4.3.7.9.7 1.9V21c0 .3.2.6.7.5A10 10 0 0 0 12 2z"/></svg>
+        View on GitHub</a>
+    </div>
+    <p class="small-note r d3">Free and open source · Windows 10 and 11 · Version 0.1</p>
+
+    <div class="stage r">
+      <div class="window" id="tilt">
+        <video src="lightbox-demo.mp4" poster="screens/library.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Lightbox in use: browsing by year and month, opening a photo, smart search, Clean Up and settings"></video>
+      </div>
+    </div>
+
+    <div class="chips r">
+      <span class="chip">Runs fully offline</span><span class="chip">Nothing is uploaded</span><span class="chip">No account</span><span class="chip">No subscription</span><span class="chip">About 300 MB of memory when idle</span>
+    </div>
+  </div>
+</header>
+
+<section class="story" id="why">
+  <div class="wrap grid">
+    <div class="text">
+      <span class="eyebrow r">Why I built it</span>
+      <h2 class="r d1">My photos were everywhere. <span class="grad">So I built one place for them.</span></h2>
+      <p class="r d2" style="margin-top:30px">On a Mac you open Photos and your whole life is there, sorted by year and month. On Windows I had <strong>folders</strong>. Camera dumps called <strong>DCIM</strong>, phone backups, WhatsApp downloads, old drives, and the same photo saved four times.</p>
+      <p class="r d2">The apps I tried were either a folder browser with a nicer coat of paint, or a cloud service that wanted a subscription and my photos on its servers.</p>
+      <p class="r d3">I wanted something simpler. <strong>Open it, and everything is there.</strong> One copy of each photo. Search that understands what’s in a picture without sending it anywhere. Backups I can plug into any TV or laptop. So I built Lightbox.</p>
+      <p class="sig r d3">Nikhil Singh <span>· made this for my own photos first</span></p>
+    </div>
+    <div class="mess r" id="mess" aria-hidden="true"></div>
+  </div>
+
+  <div class="wrap pa">
+    <div class="card r"><p class="q">Photos spread across twenty folders</p><p class="a">One library, sorted by <em>when it happened</em>.</p></div>
+    <div class="card r d1"><p class="q">The same photo saved four times</p><p class="a">Clean Up finds copies and <em>keeps the best one</em>.</p></div>
+    <div class="card r d2"><p class="q">“Where was that beach photo?”</p><p class="a">Type <em>beach</em>. It finds it. Offline.</p></div>
+    <div class="card r"><p class="q">Cloud storage you rent every month</p><p class="a">Your photos stay <em>on your PC</em>. Free, forever.</p></div>
+    <div class="card r d1"><p class="q">Backups only one app can open</p><p class="a">Plain JPEG and MP4 that <em>open anywhere</em>.</p></div>
+    <div class="card r d2"><p class="q">Private photos in a folder called “New folder (3)”</p><p class="a">Hidden, <em>locked and encrypted</em> with your password.</p></div>
+  </div>
+</section>
+
+<section id="features" style="padding-top:60px">
+  <div class="wrap">
+    <div class="feature">
+      <div class="copy">
+        <span class="eyebrow r">Your library</span>
+        <h2 class="r d1">Your life, by year.</h2>
+        <p class="lead r d2">Years, Months and All Photos. Scroll back through a decade in seconds, then zoom right into a single afternoon.</p>
+        <ul class="r d3">
+          <li><b>Smooth zoom</b> with Ctrl and the scroll wheel.</li>
+          <li><b>Favourites, Videos, Screenshots, Albums</b> and Recently Added, one click away.</li>
+          <li><b>Recently Deleted</b> keeps things for 30 days, just in case.</li>
+        </ul>
+      </div>
+      <div class="shot r d1"><img src="screens/years.jpg" alt="Years view: one big photo for each year" loading="lazy"></div>
+    </div>
+
+    <div class="feature flip">
+      <div class="copy">
+        <span class="eyebrow r">Smart search</span>
+        <h2 class="r d1">Search what’s <span class="grad">in</span> the photo.</h2>
+        <p class="lead r d2">No tags, no captions. Type what you remember and Lightbox finds it.</p>
+        <ul class="r d3">
+          <li><b>Runs on your own graphics card</b>, or the processor if you don’t have one.</li>
+          <li><b>Works offline.</b> Nothing is uploaded. Ever.</li>
+          <li>Mix it with <b>date filters</b>: this year, last 7 days, or any range down to the minute.</li>
+        </ul>
+      </div>
+      <div class="shot r d1">
+        <img src="screens/search.jpg" alt="Smart search results for mountains" loading="lazy">
+        <div class="searchbar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg><span id="typed"></span><span class="caret"></span></div>
+      </div>
+    </div>
+
+    <div class="feature">
+      <div class="copy">
+        <span class="eyebrow r">Clean Up</span>
+        <h2 class="r d1">Keep the best one. Lose the rest.</h2>
+        <p class="lead r d2">Lightbox finds copies of the same photo, even resized ones that came back over chat, and bursts of near-identical shots.</p>
+        <ul class="r d3">
+          <li>It picks <b>the sharpest shot or the biggest copy</b>. Click to change its mind.</li>
+          <li><b>Favourites are always kept.</b></li>
+          <li>Screenshots are only grouped when they’re <b>real copies</b>, so a chat screenshot that just looks like another one is safe.</li>
+        </ul>
+      </div>
+      <div class="shot r d1"><img src="screens/cleanup.jpg" alt="Clean Up grouping copies of the same photo and picking one to keep" loading="lazy"></div>
+    </div>
+
+    <div class="feature flip">
+      <div class="copy">
+        <span class="eyebrow r">Hidden</span>
+        <h2 class="r d1">Private means private.</h2>
+        <p class="lead r d2">Hide a photo and it’s encrypted with your password (AES-256) and taken out of the library completely.</p>
+        <ul class="r d3">
+          <li>Locks itself after <b>5 minutes</b> idle, when you minimise, and when you close the app.</li>
+          <li>Full backups keep it <b>locked</b>. Compressed ones leave it out.</li>
+          <li>No back door. If the password is lost, so are the photos. That’s the point.</li>
+        </ul>
+      </div>
+      <div class="vault r d1">
+        <img src="screens/library.jpg" alt="" loading="lazy">
+        <div class="lock">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><circle cx="12" cy="15.5" r="1.2" fill="currentColor"/></svg>
+          <b>Hidden is locked</b>
+          <div class="dots"><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section style="padding-top:40px">
+  <div class="wrap stats">
+    <div class="stat r"><b class="grad">0 bytes</b><span>of your photos uploaded anywhere</span></div>
+    <div class="stat r d1"><b>~300 MB</b><span>of memory when idle. The search model lets go when it’s done.</span></div>
+    <div class="stat r d2"><b>1 copy</b><span>of every photo. Folder imports move in, extras go to the Recycle Bin.</span></div>
+    <div class="stat r d3"><b>Free</b><span>Open source under the MIT licence. No ads, no account.</span></div>
+  </div>
+</section>
+
+<section id="backups">
+  <div class="wrap">
+    <span class="eyebrow r">Backups</span>
+    <h2 class="r d1">Backups that open <span class="grad">anywhere.</span></h2>
+    <p class="lead r d2" style="margin-top:22px">Pick a drive, pick a size, and forget about it. Lightbox backs up by itself every time the drive is plugged in, only adds what’s new, and never deletes anything from a backup.</p>
+    <div class="kinds">
+      <div class="kind r"><h3>Full copy</h3><p>Every original exactly as it is, plus albums, edits and Hidden (still locked). Open it in Lightbox to get everything back.</p><div class="bar"><i style="--w:100%"></i></div><small>Same size as your library</small></div>
+      <div class="kind r d1"><h3>Small</h3><p>Sharp 2560 px JPEG photos and 1080p MP4 videos in Year and Month folders. Opens on any phone, TV or computer.</p><div class="bar"><i style="--w:34%"></i></div><small>Much smaller</small></div>
+      <div class="kind r d2"><h3>Tiny</h3><p>1600 px photos and 720p videos. Good for fitting everything on a pendrive, or sending a copy to family.</p><div class="bar"><i style="--w:9%"></i></div><small>A fraction of the size</small></div>
+    </div>
+    <div class="shrink r">
+      <div class="n">33 MB<span class="arrow">→</span><span class="grad">0.9 MB</span></div>
+      <p>A real 4K video after a Tiny backup. It still plays on any TV, phone or laptop, with no app needed.</p>
+    </div>
+  </div>
+</section>
+
+<section style="padding-top:20px">
+  <div class="wrap">
+    <span class="eyebrow r">And the little things</span>
+    <h2 class="r d1">Made to feel calm.</h2>
+    <div class="mini">
+      <div class="card r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="12" width="18" height="7" rx="2"/><path d="M7 15.5h.01M6 12l2-6h8l2 6"/></svg><h3>Plug in and import</h3><p>SD cards, cameras and USB drives show up in the sidebar the moment you plug them in. Or drop files on the window. Support for iPhone and Android phones is new and still being tested.</p></div>
+      <div class="card r d1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/></svg><h3>Glass, light and dark</h3><p>Windows 11 acrylic glass or a solid window. System, Light or Dark. It just fits in.</p></div>
+      <div class="card r d2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17z"/></svg><h3>Edits keep the original</h3><p>Favourite, rotate, add a title, fix the date and time, add to albums. Your original file is never touched.</p></div>
+      <div class="card r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 9h18"/></svg><h3>Every format</h3><p>JPEG, PNG, HEIC, RAW, GIF, WebP and most videos, through the codecs Windows already has. Live Photos show as one.</p></div>
+      <div class="card r d1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14"/></svg><h3>Updates itself</h3><p>New versions download quietly, and you get a Windows notification when one is ready.</p></div>
+      <div class="card r d2"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.4a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.7M12 17h.01"/></svg><h3>Help built in</h3><p>Press F1 for a short, plain guide to every part of the app. Keyboard shortcuts for everything.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="mac" style="padding-top:40px">
+  <div class="wrap">
+    <span class="eyebrow r">Compared to Mac</span>
+    <h2 class="r d1">If you’ve used Photos on a Mac,<br>you already know how it works.</h2>
+    <div class="compare r d2">
+      <table>
+        <thead><tr><th>On the Mac</th><th>In Lightbox</th></tr></thead>
+        <tbody>
+          <tr><td>One library file</td><td><span class="y">✓</span>One library that Explorer shows as a single item, with its own icon</td></tr>
+          <tr><td>Years, Months, All Photos</td><td><span class="y">✓</span>Same three views, with smooth zoom</td></tr>
+          <tr><td>Favourites, Videos, Screenshots, Albums</td><td><span class="y">✓</span>All there</td></tr>
+          <tr><td>Recently Deleted</td><td><span class="y">✓</span>Kept for 30 days</td></tr>
+          <tr><td>Locked Hidden album</td><td><span class="y">✓</span>Password-locked and encrypted</td></tr>
+          <tr><td>Search</td><td><span class="y">✓</span>Smart search, fully offline</td></tr>
+          <tr><td>Duplicates</td><td><span class="y">✓</span>Clean Up, plus bursts and resized copies</td></tr>
+          <tr><td>Live Photos</td><td><span class="y">✓</span>One item, plays from the viewer</td></tr>
+          <tr><td>Backups</td><td><span class="y">✓</span>Full, or compressed copies that open anywhere</td></tr>
+          <tr><td>Photo editing, People, Places, Memories</td><td><span class="soon">Coming next</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="next r"><span>Next up:</span><span class="chip">Crop and light edits</span><span class="chip">Places map</span><span class="chip">People</span><span class="chip">Memories</span></div>
+  </div>
+</section>
+
+<section class="download" id="download">
+  <div class="glow a" style="top:auto;bottom:-300px"></div><div class="glow b" style="top:auto;bottom:-200px"></div>
+  <div class="wrap">
+    <img class="hero-icon r" src="icon.svg" alt="">
+    <h2 class="r d1">Bring your photos <span class="grad">home.</span></h2>
+    <p class="lead r d2">Free. Private. Yours. Installs in a few seconds, no admin rights needed.</p>
+    <div class="cta r d3" style="display:flex;gap:14px;justify-content:center;flex-wrap:wrap">
+      <a class="btn primary" href="https://github.com/0NikhilSingh5/lightbox/releases/latest">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.4 4.5v7H3zm8.4-1.1L21 3v8.5h-9.6zM3 12.5h7.4v7L3 18.5zm8.4 0H21V21l-9.6-1.4z"/></svg>
+        Download for Windows</a>
+      <a class="btn ghost" href="https://github.com/0NikhilSingh5/lightbox">Source code</a>
+    </div>
+    <p class="small-note r d3">Windows 10 or 11, 64-bit · Smart search downloads its model (about 290 MB) once, the first time</p>
+    <div class="steps">
+      <div class="r"><span class="n">1</span><b>Download</b>Get <b style="display:inline;font:inherit;color:var(--fg)">Lightbox-Setup</b> from the latest release.</div>
+      <div class="r d1"><span class="n">2</span><b>Run it</b>Windows may say the app is unrecognised because it isn’t signed yet. Click More info, then Run anyway.</div>
+      <div class="r d2"><span class="n">3</span><b>Bring photos in</b>Plug in a card, pick a folder, or drop files on the window. That’s it.</div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <p>Lightbox is made by Nikhil Singh and released under the MIT licence. Demo photos are from <a href="https://unsplash.com">Unsplash</a>, served by <a href="https://picsum.photos">Lorem Picsum</a>. Smart search uses OpenAI’s CLIP model through Transformers.js and ONNX Runtime.</p>
+    <p><a href="https://github.com/0NikhilSingh5/lightbox">GitHub</a> · <a href="https://github.com/0NikhilSingh5/lightbox/releases">Releases</a> · <a href="https://github.com/0NikhilSingh5/lightbox/issues">Report a problem</a></p>
+  </div>
+</footer>
+
+<script>
+// Nav turns to glass once you scroll.
+const nav = document.getElementById('nav');
+const onScroll = () => nav.classList.toggle('solid', scrollY > 20);
+addEventListener('scroll', onScroll, { passive: true }); onScroll();
+
+// Reveal things as they come into view.
+const io = new IntersectionObserver(es => es.forEach(e => {
+  if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
+}), { threshold: .15, rootMargin: '0px 0px -40px 0px' });
+document.querySelectorAll('.r, .kinds').forEach(el => io.observe(el));
+
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// The app window starts tilted back and settles flat as you scroll to it.
+const tilt = document.getElementById('tilt');
+if (!still) {
+  const step = () => {
+    const r = tilt.getBoundingClientRect();
+    const p = Math.min(1, Math.max(0, 1 - (r.top - innerHeight * .12) / (innerHeight * .7)));
+    tilt.style.transform = `rotateX(${(1 - p) * 22}deg) scale(${.9 + p * .1})`;
+  };
+  addEventListener('scroll', () => requestAnimationFrame(step), { passive: true });
+  step();
+}
+
+// Smart search types a few things people look for.
+const words = ['mountains', 'beach at sunset', 'my dog', 'birthday cake', 'old car', 'snow'];
+const typed = document.getElementById('typed');
+if (still) typed.textContent = words[0];
+else (async function loop() {
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  for (let i = 0; ; i = (i + 1) % words.length) {
+    for (const ch of words[i]) { typed.textContent += ch; await wait(70 + Math.random() * 60); }
+    await wait(1700);
+    while (typed.textContent) { typed.textContent = typed.textContent.slice(0, -1); await wait(28); }
+    await wait(300);
+  }
+})();
+
+// Messy file names drift in, then tidy themselves into one line: the problem, then the fix.
+const files = [
+  ['DCIM\\100CANON\\IMG_4021.JPG'], ['WhatsApp Images\\IMG-20240312-WA0007.jpg'], ['Downloads\\IMG_4021 (1).JPG', 1],
+  ['New folder (3)\\photo.jpg'], ['Old laptop\\Pictures\\Goa 2019\\DSC_0192.NEF'], ['Phone backup\\Camera\\20250101_000312.heic'],
+  ['Desktop\\IMG_4021 - Copy.JPG', 1], ['Screenshots\\Screenshot 2026-11-02 191204.png'], ['E:\\Backup\\final\\final2\\IMG_4021.JPG', 1],
+];
+const mess = document.getElementById('mess');
+const folder = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h3.6l2 2h7.4a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
+const els = files.map(([name, dup], i) => {
+  const el = document.createElement('div');
+  el.className = 'f' + (dup ? ' dup' : '');
+  el.innerHTML = folder + name.replace(/</g, '&lt;');
+  const x = (i * 37) % 46, y = 4 + i * 10.2, rot = ((i * 53) % 14) - 7;
+  el.style.left = x + '%'; el.style.top = y + '%';
+  el.style.transform = `rotate(${rot}deg)`;
+  el.dataset.rot = rot;
+  mess.appendChild(el);
+  return el;
+});
+let tidy = false;
+const flip = () => {
+  tidy = !tidy;
+  els.forEach((el, i) => {
+    if (tidy) {
+      el.style.transform = el.classList.contains('dup') ? 'translateX(30px) scale(.9)' : 'none';
+      el.style.opacity = el.classList.contains('dup') ? 0 : 1;
+      el.style.left = '6%';
+    } else {
+      el.style.transform = `rotate(${el.dataset.rot}deg)`;
+      el.style.opacity = 1;
+      el.style.left = ((i * 37) % 46) + '%';
+    }
+  });
+};
+if (!still) {
+  new IntersectionObserver(([e]) => {
+    if (e.isIntersecting && !mess.dataset.on) { mess.dataset.on = 1; setTimeout(flip, 1800); setInterval(flip, 4200); }
+  }, { threshold: .4 }).observe(mess);
+}
+</script>
+</body>
+</html>

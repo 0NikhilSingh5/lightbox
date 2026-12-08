@@ -1,0 +1,540 @@
+// The photo library: a folder of originals, a JSON index, and a thumbnail cache.
+//
+// <root>/
+//   Originals/2026/12/IMG_0001.HEIC   copied files, never changed by the app
+//   library.json                      the index (items + albums)
+//   .cache/thumbs/ab/<id>.jpg          grid thumbnails
+//   .cache/previews/<id>.jpg           full-size stand-ins for formats Chromium can't draw (HEIC, RAW, TIFF)
+//   .cache/staging/                    files copied off a phone before they are imported
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const crypto = require('crypto');
+const { EventEmitter } = require('events');
+const { nativeImage, shell } = require('electron');
+const exifr = require('exifr');
+const { videoMeta } = require('./mp4');
+
+const PHOTO_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.heif', '.avif', '.jxl',
+  '.dng', '.cr2', '.cr3', '.nef', '.arw', '.orf', '.rw2', '.raf', '.srw', '.pef']);
+const VIDEO_EXT = new Set(['.mp4', '.mov', '.m4v', '.3gp', '.avi', '.mkv', '.webm', '.mts', '.m2ts', '.wmv']);
+// What Chromium can draw or play by itself. Everything else gets a preview or opens in the default app.
+const WEB_PHOTO = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.avif']);
+const WEB_VIDEO = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv']);
+const SKIP_DIRS = new Set(['$recycle.bin', 'system volume information', '.cache', '.trashes', '.spotlight-v100', 'node_modules']);
+
+const THUMB_BOX = 720;
+const PREVIEW_BOX = 2560;
+const TRASH_DAYS = 30;
+
+const kindOf = (file) => {
+  const ext = path.extname(file).toLowerCase();
+  return PHOTO_EXT.has(ext) ? 'photo' : VIDEO_EXT.has(ext) ? 'video' : null;
+};
+const newId = () => crypto.randomBytes(8).toString('hex');
+const keyOf = (name, size) => name.toLowerCase() + ':' + size;
+
+function pool(limit) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= limit || !queue.length) return;
+    active++;
+    const { fn, resolve, reject } = queue.shift();
+    fn().then(resolve, reject).finally(() => { active--; next(); });
+  };
+  return (fn, urgent) => new Promise((resolve, reject) => {
+    queue[urgent ? 'unshift' : 'push']({ fn, resolve, reject });
+    next();
+  });
+}
+
+async function quickHash(file, size) {
+  const fh = await fsp.open(file, 'r');
+  try {
+    const h = crypto.createHash('sha1').update(String(size));
+    const chunk = 64 * 1024;
+    const a = Buffer.alloc(Math.min(chunk, size));
+    await fh.read(a, 0, a.length, 0);
+    h.update(a);
+    if (size > chunk * 2) {
+      const b = Buffer.alloc(chunk);
+      await fh.read(b, 0, chunk, size - chunk);
+      h.update(b);
+    }
+    return h.digest('hex');
+  } finally {
+    await fh.close();
+  }
+}
+
+// Phones and Windows put the capture time in the name: IMG_20240101_123456, PXL_20240101_123456789,
+// Screenshot 2026-08-28 151212, IMG-20240101-WA0001. Better than the file date, which copying can reset.
+function dateFromName(name) {
+  const m = /(?:^|\D)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?:[ _T.-]{0,3}([01]\d|2[0-3])[-_.:]?([0-5]\d)[-_.:]?([0-5]\d))?/.exec(name);
+  if (!m) return null;
+  const d = new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 12), +(m[5] || 0), +(m[6] || 0));
+  return d.getTime() <= Date.now() + 86400000 ? d.getTime() : null;
+}
+
+async function readMeta(file, kind, stat) {
+  const meta = { taken: dateFromName(path.basename(file)) ?? stat.mtimeMs };
+  if (kind === 'video') {
+    const v = videoMeta(file);
+    if (v.taken) meta.taken = v.taken;
+    if (v.duration) meta.duration = v.duration;
+    return meta;
+  }
+  try {
+    const x = await exifr.parse(file, { tiff: true, exif: true, gps: true, xmp: false, icc: false, iptc: false, ifd1: false, mergeOutput: true });
+    if (!x) return meta;
+    const d = x.DateTimeOriginal || x.CreateDate || x.ModifyDate;
+    if (d instanceof Date && !isNaN(d)) meta.taken = d.getTime();
+    let w = x.ExifImageWidth || x.ImageWidth, h = x.ExifImageHeight || x.ImageHeight;
+    if (w && h) {
+      if (x.Orientation >= 5 && x.Orientation <= 8) [w, h] = [h, w];
+      meta.w = w; meta.h = h;
+    }
+    const cam = {};
+    if (x.Make) cam.make = String(x.Make).trim();
+    if (x.Model) cam.model = String(x.Model).trim();
+    if (x.LensModel) cam.lens = String(x.LensModel).trim();
+    if (x.FNumber) cam.f = x.FNumber;
+    if (x.ExposureTime) cam.exp = x.ExposureTime;
+    if (x.ISO) cam.iso = x.ISO;
+    if (x.FocalLength) cam.focal = x.FocalLength;
+    if (Object.keys(cam).length) meta.camera = cam;
+    if (typeof x.latitude === 'number' && typeof x.longitude === 'number') meta.gps = [x.latitude, x.longitude];
+  } catch { /* no EXIF: keep the file date */ }
+  return meta;
+}
+
+async function walk(dir, out, depth = 0) {
+  if (depth > 10) return;
+  let entries;
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (!SKIP_DIRS.has(e.name.toLowerCase()) && !e.name.startsWith('.')) await walk(full, out, depth + 1);
+    } else if (e.isFile() && kindOf(e.name) && !e.name.startsWith('._')) {
+      out.push(full);
+    }
+  }
+}
+
+class Library extends EventEmitter {
+  constructor(root) {
+    super();
+    this.root = root;
+    this.dbFile = path.join(root, 'database', 'library.json');
+    this.cache = path.join(root, '.cache');
+    this.thumbs = new Map();   // id -> Promise<path|null>
+    this.previews = new Map();
+    this.srcThumbs = new Map(); // source file -> Promise<Buffer|null>
+    this.thumbPool = pool(4);
+    this.importing = null;
+    this.saveTimer = null;
+  }
+
+  async open() {
+    const fresh = !fs.existsSync(this.root);
+    await fsp.mkdir(path.join(this.root, 'Originals'), { recursive: true });
+    await fsp.mkdir(path.join(this.cache, 'thumbs'), { recursive: true });
+    await fsp.mkdir(path.join(this.root, 'database'), { recursive: true });
+    await fsp.mkdir(path.join(this.cache, 'previews'), { recursive: true });
+    try {
+      this.db = JSON.parse(await fsp.readFile(this.dbFile, 'utf8'));
+    } catch (e) {
+      if (e.code !== 'ENOENT') {
+        // Keep a broken index instead of overwriting it with an empty one.
+        await fsp.copyFile(this.dbFile, this.dbFile + '.broken-' + Date.now()).catch(() => {});
+      }
+      this.db = { version: 1, items: [], albums: [] };
+    }
+    this.byId = new Map(this.db.items.map(i => [i.id, i]));
+    this.hashes = new Set(this.db.items.map(i => i.hash));
+    this.known = new Set(this.db.items.map(i => keyOf(i.name, i.size)));
+    this.db.hiddenHashes ||= [];
+    this.db.cleanupKept ||= [];
+    for (const h of this.db.hiddenHashes) this.hashes.add(h);
+    if (!fs.existsSync(this.dbFile)) await this.flush();
+    if (fresh || !fs.existsSync(path.join(this.root, 'desktop.ini'))) await this.packageFolder().catch(() => {});
+    // Empty out Recently Deleted after 30 days, like a phone does.
+    const cutoff = Date.now() - TRASH_DAYS * 86400000;
+    const old = this.db.items.filter(i => i.deleted && i.deleted < cutoff).map(i => i.id);
+    if (old.length) await this.purge(old);
+    fsp.rm(path.join(this.cache, 'staging'), { recursive: true, force: true }).catch(() => {});
+  }
+
+  // Makes the library look like one file in Explorer: our icon, a tooltip, a warning before
+  // it's moved or deleted, and everything inside hidden. Same idea as a Mac .photoslibrary.
+  async packageFolder() {
+    const { execFile } = require('child_process');
+    const run = (args) => new Promise(r => execFile('attrib', args, { windowsHide: true }, () => r()));
+    const ico = path.join(__dirname, 'renderer', 'icon.ico');
+    if (fs.existsSync(ico)) await fsp.copyFile(ico, path.join(this.root, '.icon.ico'));
+    const ini = path.join(this.root, 'desktop.ini');
+    await run(['-h', '-s', '-r', ini]);
+    const text = ['[.ShellClassInfo]', 'IconResource=.icon.ico,0',
+      'InfoTip=Lightbox photo library. Open it with the Lightbox app, not by hand.', 'ConfirmFileOp=1', ''].join(String.fromCharCode(13, 10));
+    await fsp.writeFile(ini, String.fromCharCode(0xfeff) + text, 'utf16le');
+    for (const f of [ini, path.join(this.root, '.icon.ico')]) await run(['+h', '+s', f]);
+    for (const f of ['Originals', '.cache', '.vault', 'database']) if (fs.existsSync(path.join(this.root, f))) await run(['+h', path.join(this.root, f)]);
+    await run(['+r', this.root]);
+  }
+
+  save() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => this.flush(), 400);
+  }
+
+  async flush() {
+    clearTimeout(this.saveTimer);
+    const tmp = this.dbFile + '.tmp';
+    await fsp.writeFile(tmp, JSON.stringify(this.db));
+    await fsp.rename(tmp, this.dbFile);
+  }
+
+  flushSync() {
+    if (!this.saveTimer) return;
+    clearTimeout(this.saveTimer);
+    fs.writeFileSync(this.dbFile + '.tmp', JSON.stringify(this.db));
+    fs.renameSync(this.dbFile + '.tmp', this.dbFile);
+  }
+
+  snapshot() {
+    return { root: this.root, items: this.db.items, albums: this.db.albums };
+  }
+
+  originalPath(item) {
+    return path.join(this.root, item.file);
+  }
+
+  thumbFile(id) {
+    return path.join(this.cache, 'thumbs', id.slice(0, 2), id + '.jpg');
+  }
+
+  // Grid thumbnail for a library item, made on first request and kept on disk.
+  thumb(id, urgent) {
+    if (this.thumbs.has(id)) return this.thumbs.get(id);
+    const item = this.byId.get(id);
+    if (!item) return Promise.resolve(null);
+    const out = this.thumbFile(id);
+    const p = (async () => {
+      if (fs.existsSync(out)) return out;
+      return this.thumbPool(async () => {
+        try {
+          const img = await nativeImage.createThumbnailFromPath(this.originalPath(item), { width: THUMB_BOX, height: THUMB_BOX });
+          if (img.isEmpty()) throw new Error('empty');
+          await fsp.mkdir(path.dirname(out), { recursive: true });
+          await fsp.writeFile(out, img.toJPEG(82));
+          const { width, height } = img.getSize();
+          const ar = +(width / height).toFixed(4);
+          if (item.ar !== ar || item.noThumb) {
+            item.ar = ar;
+            delete item.noThumb;
+            this.save();
+            this.emit('changed', [item]);
+          }
+          return out;
+        } catch {
+          if (!item.noThumb) { item.noThumb = true; this.save(); this.emit('changed', [item]); }
+          return null;
+        }
+      }, urgent);
+    })();
+    this.thumbs.set(id, p);
+    p.then(r => { if (!r) this.thumbs.delete(id); });
+    return p;
+  }
+
+  // A thumbnail the renderer drew itself (a video frame), for files Windows can't thumbnail.
+  async putThumb(id, jpegBase64, ar) {
+    const item = this.byId.get(id);
+    if (!item) return;
+    const out = this.thumbFile(id);
+    await fsp.mkdir(path.dirname(out), { recursive: true });
+    await fsp.writeFile(out, Buffer.from(jpegBase64, 'base64'));
+    this.thumbs.set(id, Promise.resolve(out));
+    item.ar = ar;
+    delete item.noThumb;
+    this.save();
+    this.emit('changed', [item]);
+  }
+
+  // A full-size JPEG for photos Chromium can't decode (HEIC, RAW, TIFF), via the Windows codecs.
+  preview(id) {
+    if (this.previews.has(id)) return this.previews.get(id);
+    const item = this.byId.get(id);
+    if (!item) return Promise.resolve(null);
+    const out = path.join(this.cache, 'previews', id + '.jpg');
+    const p = (async () => {
+      if (fs.existsSync(out)) return out;
+      try {
+        const img = await nativeImage.createThumbnailFromPath(this.originalPath(item), { width: PREVIEW_BOX, height: PREVIEW_BOX });
+        if (img.isEmpty()) return null;
+        await fsp.writeFile(out, img.toJPEG(90));
+        return out;
+      } catch { return null; }
+    })();
+    this.previews.set(id, p);
+    p.then(r => { if (!r) this.previews.delete(id); });
+    return p;
+  }
+
+  // Thumbnail for a file on a card or drive that hasn't been imported yet. Kept in memory only.
+  sourceThumb(file) {
+    if (this.srcThumbs.has(file)) return this.srcThumbs.get(file);
+    const p = this.thumbPool(async () => {
+      try {
+        const img = await nativeImage.createThumbnailFromPath(file, { width: 360, height: 360 });
+        return img.isEmpty() ? null : img.toJPEG(78);
+      } catch { return null; }
+    });
+    this.srcThumbs.set(file, p);
+    if (this.srcThumbs.size > 4000) this.srcThumbs.delete(this.srcThumbs.keys().next().value);
+    return p;
+  }
+
+  static isWebPhoto(item) { return WEB_PHOTO.has(item.ext); }
+  static isWebVideo(item) { return WEB_VIDEO.has(item.ext); }
+
+  // Lists the photos and videos in a folder or drive, newest first, marking ones already in the library.
+  async scanSource(dir) {
+    const files = [];
+    await walk(dir, files);
+    const out = [];
+    for (const f of files) {
+      try {
+        const st = await fsp.stat(f);
+        const name = path.basename(f);
+        out.push({ path: f, name, size: st.size, mtime: st.mtimeMs, kind: kindOf(f), known: this.known.has(keyOf(name, st.size)) });
+      } catch { /* vanished */ }
+    }
+    out.sort((a, b) => b.mtime - a.mtime);
+    return out;
+  }
+
+  // Copies files into the library. `move` is for staged phone files, which we own.
+  async importFiles(files, { move = false, label } = {}) {
+    if (this.importing) throw new Error('An import is already running.');
+    const job = { total: files.length, done: 0, added: 0, skipped: 0, failed: 0, label, cancelled: false };
+    this.importing = job;
+    const batch = [];
+    const added = [];
+    let lastEmit = 0;
+    const flushBatch = (force) => {
+      if (batch.length && (force || Date.now() - lastEmit > 250)) {
+        this.emit('added', batch.splice(0));
+        lastEmit = Date.now();
+      }
+      this.emit('progress', { ...job });
+    };
+    try {
+      for (const src of files) {
+        if (job.cancelled) break;
+        try {
+          const item = await this.importOne(src, move);
+          if (item) { batch.push(item); added.push(item); job.added++; } else job.skipped++;
+        } catch (e) {
+          job.failed++;
+          console.error('import failed', src, e.message);
+        }
+        job.done++;
+        flushBatch(false);
+      }
+      const hidden = this.pairLivePhotos(added);
+      flushBatch(true);
+      if (hidden.length) this.emit('changed', hidden);
+      this.save();
+      return { ...job, ids: added.map(i => i.id) };
+    } finally {
+      this.importing = null;
+      this.emit('progress', null);
+    }
+  }
+
+  async importOne(src, move) {
+    const kind = kindOf(src);
+    if (!kind) return null;
+    const st = await fsp.stat(src);
+    const hash = await quickHash(src, st.size);
+    if (this.hashes.has(hash)) {
+      if (move) await shell.trashItem(src).catch(() => {});
+      return null;
+    }
+    const meta = await readMeta(src, kind, st);
+    const d = new Date(meta.taken);
+    const dir = path.join(this.root, 'Originals', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'));
+    await fsp.mkdir(dir, { recursive: true });
+    const name = path.basename(src);
+    const ext = path.extname(name);
+    const base = name.slice(0, -ext.length || undefined);
+    let dest = path.join(dir, name);
+    for (let n = 2; fs.existsSync(dest); n++) dest = path.join(dir, `${base} (${n})${ext}`);
+    if (move) {
+      try { await fsp.rename(src, dest); } catch { await fsp.copyFile(src, dest); await fsp.rm(src, { force: true }); }
+    } else {
+      await fsp.copyFile(src, dest);
+    }
+    await fsp.utimes(dest, new Date(), new Date(st.mtimeMs)).catch(() => {});
+    const item = {
+      id: newId(),
+      file: path.relative(this.root, dest).split(path.sep).join('/'),
+      name,
+      kind,
+      ext: ext.toLowerCase(),
+      size: st.size,
+      taken: Math.round(meta.taken),
+      added: Date.now(),
+      ar: meta.w && meta.h ? +(meta.w / meta.h).toFixed(4) : (kind === 'video' ? 1.7778 : 1.3333),
+      hash,
+    };
+    for (const k of ['w', 'h', 'duration', 'camera', 'gps']) if (meta[k] !== undefined) item[k] = meta[k];
+    if (kind === 'photo' && /^screen ?shot|^screenshot|^capture/i.test(name) && !meta.camera) item.screenshot = true;
+    this.db.items.push(item);
+    this.byId.set(item.id, item);
+    this.hashes.add(hash);
+    this.known.add(keyOf(name, st.size));
+    this.thumb(item.id); // warm the cache in the background
+    return item;
+  }
+
+  // A Live Photo is a still plus a short clip with the same name. Show it as one item.
+  pairLivePhotos(items) {
+    const stills = new Map();
+    for (const i of items) if (i.kind === 'photo') stills.set(path.posix.dirname(i.file) + '/' + i.name.replace(/\.[^.]+$/, '').toLowerCase(), i);
+    const hidden = [];
+    for (const v of items) {
+      if (v.kind !== 'video' || !(v.duration <= 4)) continue;
+      const still = stills.get(path.posix.dirname(v.file) + '/' + v.name.replace(/\.[^.]+$/, '').toLowerCase());
+      if (!still) continue;
+      still.live = v.id;
+      v.liveOf = still.id;
+      hidden.push(still, v);
+    }
+    return hidden;
+  }
+
+  // Removes items from the index without touching files (the vault has taken them).
+  dropItems(ids, keepHashes) {
+    const drop = new Set(ids);
+    for (const id of ids) {
+      const it = this.byId.get(id);
+      if (!it) continue;
+      this.byId.delete(id);
+      this.thumbs.delete(id);
+      this.previews.delete(id);
+      this.known.delete(keyOf(it.name, it.size));
+      if (keepHashes) this.db.hiddenHashes.push(it.hash); else this.hashes.delete(it.hash);
+    }
+    this.db.items = this.db.items.filter(i => !drop.has(i.id));
+    for (const a of this.db.albums) a.items = a.items.filter(id => !drop.has(id));
+    this.save();
+    this.emit('removed', ids);
+    this.emit('albums', this.db.albums);
+  }
+
+  // Puts an item back (from the vault). Its file must already be at item.file.
+  addItem(item) {
+    this.db.items.push(item);
+    this.byId.set(item.id, item);
+    this.db.hiddenHashes = this.db.hiddenHashes.filter(h => h !== item.hash);
+    this.hashes.add(item.hash);
+    this.known.add(keyOf(item.name, item.size));
+    this.save();
+    this.emit('added', [item]);
+  }
+
+  forgetHiddenHash(hash) {
+    this.db.hiddenHashes = this.db.hiddenHashes.filter(h => h !== hash);
+    this.hashes.delete(hash);
+    this.save();
+  }
+
+  // Folder for an original taken at `ms`, and a free file name in it.
+  async destFor(name, ms) {
+    const d = new Date(ms);
+    const dir = path.join(this.root, 'Originals', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'));
+    await fsp.mkdir(dir, { recursive: true });
+    const ext = path.extname(name);
+    const base = name.slice(0, -ext.length || undefined);
+    let dest = path.join(dir, name);
+    for (let n = 2; fs.existsSync(dest); n++) dest = path.join(dir, `${base} (${n})${ext}`);
+    return dest;
+  }
+
+  update(ids, patch) {
+    const changed = [];
+    for (const id of ids) {
+      const it = this.byId.get(id);
+      if (!it) continue;
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null || v === false) delete it[k]; else it[k] = v;
+      }
+      changed.push(it);
+      if (it.live) {
+        const clip = this.byId.get(it.live);
+        if (clip && 'deleted' in patch) { if (patch.deleted) clip.deleted = patch.deleted; else delete clip.deleted; changed.push(clip); }
+      }
+    }
+    this.save();
+    this.emit('changed', changed);
+  }
+
+  // Removes items for good. Originals go to the Windows Recycle Bin, not straight off the disk.
+  async purge(ids) {
+    const all = new Set(ids);
+    for (const id of ids) { const it = this.byId.get(id); if (it?.live) all.add(it.live); }
+    for (const id of all) {
+      const it = this.byId.get(id);
+      if (!it) continue;
+      try { await shell.trashItem(this.originalPath(it)); } catch { await fsp.rm(this.originalPath(it), { force: true }).catch(() => {}); }
+      await fsp.rm(this.thumbFile(id), { force: true }).catch(() => {});
+      await fsp.rm(path.join(this.cache, 'previews', id + '.jpg'), { force: true }).catch(() => {});
+      this.byId.delete(id);
+      this.hashes.delete(it.hash);
+      this.known.delete(keyOf(it.name, it.size));
+      this.thumbs.delete(id);
+    }
+    this.db.items = this.db.items.filter(i => !all.has(i.id));
+    for (const a of this.db.albums) a.items = a.items.filter(id => !all.has(id));
+    this.save();
+    this.emit('removed', [...all]);
+    this.emit('albums', this.db.albums);
+  }
+
+  // Clean Up groups the person said to keep as they are.
+  cleanupKeep(key) {
+    if (!this.db.cleanupKept.includes(key)) this.db.cleanupKept.push(key);
+    this.save();
+  }
+
+  albumCreate(name, ids = []) {
+    const a = { id: newId(), name: name || 'Untitled Album', items: [...new Set(ids)], created: Date.now() };
+    this.db.albums.push(a);
+    this.save();
+    this.emit('albums', this.db.albums);
+    return a;
+  }
+
+  albumUpdate(id, { name, add, remove, cover }) {
+    const a = this.db.albums.find(x => x.id === id);
+    if (!a) return;
+    if (name !== undefined) a.name = name.trim() || a.name;
+    if (add) for (const i of add) if (!a.items.includes(i)) a.items.push(i);
+    if (remove) a.items = a.items.filter(i => !remove.includes(i));
+    if (cover !== undefined) a.cover = cover;
+    this.save();
+    this.emit('albums', this.db.albums);
+  }
+
+  albumDelete(id) {
+    this.db.albums = this.db.albums.filter(a => a.id !== id);
+    this.save();
+    this.emit('albums', this.db.albums);
+  }
+}
+
+module.exports = { Library, kindOf, quickHash, isWebPhoto: (it) => WEB_PHOTO.has(it.ext), PHOTO_EXT, VIDEO_EXT };

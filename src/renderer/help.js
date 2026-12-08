@@ -1,0 +1,123 @@
+// The in-app help sheet, and the shortcut list Settings shows too.
+
+export const SHORTCUTS = [
+  ['Space or Enter', 'Open the photo'],
+  ['← →', 'Previous or next photo'],
+  ['Esc', 'Go back, or clear the selection'],
+  ['.', 'Favourite'],
+  ['Del', 'Delete'],
+  ['R', 'Rotate (Shift+R turns the other way)'],
+  ['I', 'Info'],
+  ['Ctrl+L', 'Hide (or unhide in Hidden)'],
+  ['Ctrl+F', 'Search and filter'],
+  ['Ctrl+A', 'Select all'],
+  ['Ctrl + / −', 'Bigger or smaller tiles (or Ctrl + scroll)'],
+  ['Ctrl+1 / 2 / 3', 'Years, Months, All Photos'],
+  ['Ctrl+I', 'Import from a folder'],
+  ['Ctrl+N', 'New album'],
+  ['F1', 'This help'],
+];
+
+const keys = k => k.split(/ (\/|or) /).map(p => (p === '/' || p === 'or') ? `<span class="kj">${p}</span>` : `<kbd>${p}</kbd>`).join(' ');
+
+export function shortcutTable() {
+  return `<table class="keys">${SHORTCUTS.map(([k, a]) => `<tr><td>${keys(k)}</td><td>${a}</td></tr>`).join('')}</table>`;
+}
+
+export const TOPICS = [
+  ['start', 'Getting started', `
+    <p>Lightbox keeps all your photos and videos in one place, sorted by date. Open the app and they’re there. No folders to dig through.</p>
+    <p>Bring photos in from a card, a camera, a phone or a folder. Then scroll, search, tidy up and back up, all from here.</p>`],
+  ['library', 'Your library', `
+    <p>Everything lives in one library: <b>Pictures\\Lightbox Library.lightbox</b>. Windows shows it with the Lightbox icon and warns you before it’s moved or deleted.</p>
+    <p>You can see where it is, and open a different one, in <b>Settings › General</b>.</p>
+    <h4>One copy of everything</h4>
+    <p>With <b>Keep one copy</b> on, photos imported from folders on this PC are moved into the library, not copied. So you don’t end up with the same photo twice.</p>
+    <p>If a photo is already in the library, the extra copy goes to the Recycle Bin. Cards, cameras and phones are always copied, so they keep their files.</p>`],
+  ['import', 'Bringing photos in', `
+    <p><b>Cards, cameras and USB drives</b> show up under <b>Import</b> in the sidebar as soon as you plug them in. Click one, pick what you want, and import.</p>
+    <p><b>Phones</b> (iPhone and Android) show up there too. Unlock the phone and allow access to photos if it asks.</p>
+    <p><b>A folder on this PC</b>: click <b>From a folder…</b> or press <kbd>Ctrl+I</kbd>.</p>
+    <p><b>Drag and drop</b>: drop photos or videos anywhere on the window.</p>
+    <p>Photos you already have are skipped, so it’s fine to import the same card again.</p>`],
+  ['browse', 'Years, Months and All Photos', `
+    <p>Use the buttons at the top to switch views. Newest photos are at the bottom, like on a phone.</p>
+    <ul><li><b>Years</b> shows one big picture per year. Click it to jump in.</li>
+    <li><b>Months</b> shows each month at a glance.</li>
+    <li><b>All Photos</b> shows every photo and video.</li></ul>
+    <p>Make tiles bigger or smaller with <kbd>Ctrl</kbd> + scroll, or <kbd>Ctrl +</kbd> and <kbd>Ctrl −</kbd>.</p>
+    <p>The sidebar has quick spots too: Favourites, Recently Added, Videos, Screenshots and your albums.</p>`],
+  ['filter', 'Filters', `
+    <p>Press <kbd>Ctrl+F</kbd> or click the filter button to narrow things down.</p>
+    <ul><li>Pick a quick range: Today, 7 days, This month or This year.</li>
+    <li>Or set your own from and to, down to the minute.</li>
+    <li>Show only photos or only videos.</li>
+    <li>Type in the box to search.</li></ul>`],
+  ['smart', 'Smart search', `
+    <p>Type what’s in a photo, like “beach”, “dog” or “birthday cake”, and Lightbox finds it. No tags needed.</p>
+    <p>It runs on this PC, using the graphics card when it can. Nothing is uploaded. The first time, it downloads a model of about 290 MB and then looks through your photos once.</p>
+    <p>Turn it on or off in <b>Settings › Smart search</b>.</p>`],
+  ['cleanup', 'Clean Up', `
+    <p>Clean Up finds copies of the same photo, even resized or re-saved ones, and bursts of near-identical shots.</p>
+    <p>For each group it suggests the best one to keep: the sharpest shot or the biggest copy. Have a look, change the pick if you like, and remove the rest.</p>
+    <p>Favourites are always kept. Screenshots are only grouped when they’re real copies, since similar-looking screenshots usually hold different text.</p>
+    <p>Clean Up needs Smart search to be on.</p>`],
+  ['backups', 'Backups', `
+    <p>A backup is a second copy on another drive, like an external drive or a pendrive. Add one in <b>Settings › Backups</b>.</p>
+    <ul><li><b>Full copy</b>: every original exactly as it is, plus albums, edits and Hidden (still locked). Open it in Lightbox to get everything back.</li>
+    <li><b>Small</b>: sharp JPEG photos and 1080p videos in year and month folders. Opens on any phone, TV or computer.</li>
+    <li><b>Tiny</b>: much smaller, 1600 px photos and 720p videos. Good for a pendrive or for sending to family.</li></ul>
+    <p>Each backup only adds what’s new, and nothing is ever deleted from it. It updates by itself whenever the drive is plugged in.</p>
+    <p>Small and Tiny skip Hidden and Recently Deleted.</p>`],
+  ['hidden', 'Hidden', `
+    <p>Hide photos you don’t want on show with <kbd>Ctrl+L</kbd>. They move to <b>Hidden</b> and are locked with a password.</p>
+    <p>Hidden items are encrypted, so nobody can open them without the password. Hidden locks itself after 5 minutes idle, when you minimise the window, and when you close Lightbox.</p>
+    <p class="note">Keep the password safe. If it’s lost, there’s no way to get hidden photos back.</p>
+    <p>Change the password or lock Hidden in <b>Settings › Hidden</b>.</p>`],
+  ['deleted', 'Recently Deleted', `
+    <p>Deleted photos go to <b>Recently Deleted</b> first and stay there for 30 days. Open it to bring something back.</p>
+    <p>After 30 days they’re gone for good.</p>`],
+  ['edits', 'Edits', `
+    <p>Edits never touch your original file. You can always go back.</p>
+    <p>You can favourite, rotate, add a title, fix the date and time, add to albums, hide and delete. Right-click a photo, or open it and use the buttons at the top.</p>
+    <p>HEIC, RAW and most video formats work. Live Photos show as one item.</p>`],
+  ['updates', 'Updates', `
+    <p>Updates download by themselves. When one is ready you get a note, and it installs next time you open Lightbox.</p>
+    <p>To install it right away, click <b>Restart</b> on the note, or <b>Restart to Update</b> in <b>Settings › Updates</b>.</p>`],
+  ['keys', 'Shortcuts', null],
+];
+
+// opts.modal / opts.close come from app.js. opts.back runs on Close (e.g. return to Settings).
+export function openHelp({ modal, close, back, topic } = {}) {
+  const m = modal(`<div class="help-side">
+      <div class="st-head">Help</div>
+      <nav class="help-toc">${TOPICS.map(([id, t]) => `<button data-h="${id}">${t}</button>`).join('')}</nav>
+    </div>
+    <div class="help-main">
+      <button class="st-close" data-cancel title="Close (Esc)"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      <div class="help-body">${TOPICS.map(([id, t, html]) => `<section id="h-${id}"><h3>${t}</h3>${html ?? shortcutTable()}</section>`).join('')}</div>
+    </div>`, true);
+  const box = m.querySelector('.box');
+  box.classList.add('help');
+  const body = box.querySelector('.help-body');
+  const toc = [...box.querySelectorAll('[data-h]')];
+  const mark = id => toc.forEach(b => b.classList.toggle('on', b.dataset.h === id));
+  const go = (id, smooth) => {
+    const sec = box.querySelector('#h-' + id);
+    if (!sec) return;
+    body.scrollTo({ top: sec.offsetTop - 18, behavior: smooth ? 'smooth' : 'auto' });
+    mark(id);
+  };
+  box.querySelector('[data-cancel]').onclick = () => (back ? back() : close());
+  box.querySelector('.help-toc').onclick = e => { const b = e.target.closest('[data-h]'); if (b) go(b.dataset.h, true); };
+  body.onscroll = () => {
+    const y = body.scrollTop + 60;
+    let cur = TOPICS[0][0];
+    for (const [id] of TOPICS) if (box.querySelector('#h-' + id).offsetTop <= y) cur = id;
+    if (body.scrollTop + body.clientHeight >= body.scrollHeight - 4) cur = TOPICS.at(-1)[0];
+    mark(cur);
+  };
+  go(topic || TOPICS[0][0]);
+  body.tabIndex = -1;
+  body.focus();
+}
