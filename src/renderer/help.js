@@ -25,6 +25,15 @@ export function shortcutTable() {
 }
 
 export const TOPICS = [
+  ['new', 'What’s new', `
+    <p><b>Add to Lightbox from Explorer.</b> Right-click photos, videos or a folder and choose <b>Add to Lightbox</b>. On Windows 11 it’s under <b>Show more options</b>. <b>Send to › Lightbox</b> works too.</p>
+    <p><b>Watched folders.</b> In Settings, pick folders like Downloads. When new photos land there, Lightbox asks if you want to add them.</p>
+    <p><b>Quick tips</b></p>
+    <ul><li>Turn on <b>Smart search</b> in Settings, then press <kbd>Ctrl+F</kbd> and type things like “beach” or “dog”.</li>
+    <li>Hold <kbd>Ctrl</kbd> and scroll to make tiles bigger or smaller.</li>
+    <li>Press <kbd>.</kbd> to favourite the photo you’re on.</li>
+    <li><b>Clean Up</b> finds duplicates and blurry shots you can let go.</li>
+    <li>Press <kbd>F1</kbd> any time to come back here.</li></ul>`],
   ['start', 'Getting started', `
     <p>Lightbox keeps all your photos and videos in one place, sorted by date. Open the app and they’re there. No folders to dig through.</p>
     <p>Bring photos in from a card, a camera, a phone or a folder. Then scroll, search, tidy up and back up, all from here.</p>`],

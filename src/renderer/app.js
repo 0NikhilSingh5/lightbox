@@ -1711,7 +1711,8 @@ function changePassword() {
   };
 }
 $('#settings-btn').onclick = () => openSettings();
-$('#help-btn').onclick = () => help();
+// Tips opens Help at What's new. The dot shows after an update until Tips is opened once.
+$('#tips-btn').onclick = () => { $('.tips-dot').hidden = true; if (S.settings.version) localStorage.setItem('tipsSeen', S.settings.version); help('new'); };
 window.lb.onUpdate(v => toast(`Lightbox ${v} is ready`, 'Restart', () => window.lb.updateInstall(), 0));
 
 // ---------------------------------------------------------------- keyboard & mouse
@@ -1840,6 +1841,8 @@ async function start(first) {
   if (snap0.error) return showLibraryError(snap0.error);
   const [snap, vs, st, sm, bk] = await Promise.all([first ? snap0 : Promise.resolve(snap0), window.lb.vaultState(), window.lb.settings(), window.lb.smartStatus(), window.lb.backupList()]);
   S.settings.moveImports = st.moveImports;
+  S.settings.version = st.version;
+  $('.tips-dot').hidden = !st.version || localStorage.getItem('tipsSeen') === st.version;
   S.backups = bk;
   applyVault(vs);
   load(snap);
