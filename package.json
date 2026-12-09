@@ -1,6 +1,6 @@
 {
   "name": "lightbox",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "A calm photo library for Windows. Import from cards, cameras and phones, and browse by year, month and day.",
   "main": "src/main.js",
   "scripts": {
