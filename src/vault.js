@@ -108,6 +108,7 @@ class Vault {
     this.fails = 0;
     await this.finishRekey(meta);
     this.recovered = null;
+    await this.cleanTemp();
     let items;
     try { items = await this.readIndex(key); } catch (e) {
       // No list at all is only normal for a vault with nothing in it.
@@ -170,7 +171,7 @@ class Vault {
   // Stopped before 3: the old password still works and the .re files are thrown away.
   // Stopped after 3: the next unlock (with the new password) finishes step 4 from rekey.json.
   async changePassword(oldPw, newPw, onProgress) {
-    this.need();
+    this.need(); this.idle();
     if (tooShort(newPw)) throw new Error(`Use at least ${MIN_PASSWORD} characters.`);
     const meta = JSON.parse(await fsp.readFile(path.join(this.dir, 'meta.json'), 'utf8'));
     const oldKey = await this.derive(String(oldPw), Buffer.from(meta.salt, 'base64'));
@@ -220,13 +221,30 @@ class Vault {
 
   lock() { this.key = null; this.items = []; }
 
-  async saveIndex() {
-    const tmp = path.join(this.dir, 'index.enc.tmp');
-    await fsp.writeFile(tmp, gcmSeal(this.key, Buffer.from(JSON.stringify(this.items))));
-    await fsp.rename(tmp, path.join(this.dir, 'index.enc'));
+  // Writes the list. One write at a time, so two never fight over index.enc.tmp. An import that
+  // was locked out partway passes the key and list it started with, to finish its current file.
+  saveIndex(key = this.key, items = this.items) {
+    const run = async () => {
+      const tmp = path.join(this.dir, 'index.enc.tmp');
+      await fsp.writeFile(tmp, gcmSeal(key, Buffer.from(JSON.stringify(items))));
+      await fsp.rename(tmp, path.join(this.dir, 'index.enc'));
+    };
+    this.writing = (this.writing || Promise.resolve()).then(run, run);
+    return this.writing;
+  }
+
+  // Leftovers of an import that was stopped or crashed: files that never got their real name.
+  async cleanTemp() {
+    for (const d of ['files', 'thumbs', 'previews']) {
+      let names = [];
+      try { names = await fsp.readdir(path.join(this.dir, d)); } catch { continue; }
+      for (const n of names) if (n.endsWith('.tmp')) await fsp.rm(path.join(this.dir, d, n), { force: true }).catch(() => {});
+    }
   }
 
   need() { if (!this.key) throw new Error('Hidden is locked.'); }
+  // Hide, unhide, delete and a password change replace the list, so they wait for an import.
+  idle() { if (this.importing) throw new Error('Hidden is busy importing. Try again when it’s done.'); }
 
   // A writable that encrypts into `file`, IV first.
   encryptTransform(key, file) {
@@ -244,11 +262,11 @@ class Vault {
     });
   }
 
-  async encryptFile(src, dest) {
-    await pipeline(fs.createReadStream(src), this.encryptTransform(this.key, dest));
+  async encryptFile(src, dest, signal, key = this.key) {
+    await pipeline(fs.createReadStream(src), this.encryptTransform(key, dest), signal ? { signal } : {});
   }
-  async encryptBuffer(buf, dest) {
-    await pipeline(Readable.from([buf]), this.encryptTransform(this.key, dest));
+  async encryptBuffer(buf, dest, key = this.key) {
+    await pipeline(Readable.from([buf]), this.encryptTransform(key, dest));
   }
 
   // Decrypting read stream for bytes [start, end] of the plaintext.
@@ -286,7 +304,7 @@ class Vault {
 
   // Moves library items in: encrypt original + thumbnail (+ preview), then delete the plain files.
   async hide(lib, ids, isWebPhoto) {
-    this.need();
+    this.need(); this.idle();
     const moved = [];
     const all = new Set(ids);
     for (const id of ids) for (const p of partsOf(lib.byId.get(id))) all.add(p);
@@ -317,7 +335,7 @@ class Vault {
 
   // Decrypts items back into the library's Originals.
   async unhide(lib, ids) {
-    this.need();
+    this.need(); this.idle();
     const all = new Set(ids);
     for (const id of ids) for (const p of partsOf(this.items.find(i => i.id === id))) all.add(p);
     for (const id of all) {
@@ -343,7 +361,7 @@ class Vault {
 
   // Deletes hidden items for good. Their plain files are already gone, so this is final.
   async remove(lib, ids) {
-    this.need();
+    this.need(); this.idle();
     const all = new Set(ids);
     for (const id of ids) for (const p of partsOf(this.items.find(i => i.id === id))) all.add(p);
     for (const id of all) {
@@ -363,6 +381,139 @@ class Vault {
     }
     await this.saveIndex();
     return this.items.filter(i => ids.includes(i.id));
+  }
+
+  // ---- Import straight into Hidden
+
+  // Is this file, byte for byte, the hidden copy `id`? Anything that goes wrong counts as "no".
+  sameAsHidden(id, file) { return this.sameAsEncrypted(this.fileOf(id), file); }
+
+  // Does the encrypted file `enc` decrypt to exactly the bytes of `file`?
+  async sameAsEncrypted(enc, file) {
+    if (!this.key) return false;
+    let fh = null;
+    try {
+      fh = await fsp.open(file, 'r');
+      const size = (await fh.stat()).size;
+      if (fs.statSync(enc).size - 16 !== size) return false;
+      let pos = 0;
+      for await (const chunk of this.decryptStream(enc)) {
+        const buf = Buffer.alloc(chunk.length);
+        const { bytesRead } = await fh.read(buf, 0, chunk.length, pos);
+        if (bytesRead !== chunk.length || !buf.equals(chunk)) return false;
+        pos += chunk.length;
+      }
+      return pos === size;
+    } catch { return false; } finally { await fh?.close().catch(() => {}); }
+  }
+
+  // Sends the sources of an import to the Recycle Bin (`trash`), but only those whose hidden copy
+  // decrypts and matches them byte for byte. Never deletes for good. A file the bin refuses stays.
+  async trashVerified(items, trash) {
+    this.need();
+    const out = { binned: 0, mismatch: 0, refused: 0, gone: 0 };
+    for (const { src, id } of items) {
+      if (!fs.existsSync(src)) { out.gone++; continue; }
+      if (!await this.sameAsHidden(id, src)) { out.mismatch++; continue; }
+      try { await trash(src); out.binned++; } catch { out.refused++; }
+    }
+    return out;
+  }
+
+  // Encrypts photos and videos from anywhere on the PC into Hidden, without a plain copy touching
+  // the library, its cache or the vault folder. The thumbnail and preview are made from the source
+  // as bytes and encrypted from memory. Each piece is written as <id>.tmp and renamed only when it
+  // is whole, and the list is saved after every file, so a stop or a crash never leaves a cut-off
+  // file that the list names.
+  //
+  // Skipped: a file that is already in Hidden (same fingerprint AND every byte), and one that is
+  // already visible in the library (counted: the person can hide it from there).
+  // Returns { added, inHidden, inLibrary, failed, locked, cancelled, items: [{ src, id }] }. `items`
+  // holds every source whose bytes are now in Hidden, for the "remove the originals" step.
+  async importFiles(lib, files, { signal, onProgress } = {}) {
+    this.need();
+    this.idle();
+    const key = this.key, items = this.items; // kept: Hidden can be locked while a file is being written
+    this.importing = true;
+    const res = { total: files.length, done: 0, added: 0, inHidden: 0, inLibrary: 0, failed: 0, locked: false, cancelled: false, items: [] };
+    const { quickHash, readMeta, makeItem, kindOf, sameFile } = require('./library');
+    const tell = () => onProgress?.({ ...res, items: undefined });
+    try {
+      for (const src of files) {
+        if (signal?.aborted) { res.cancelled = true; break; }
+        if (this.key !== key) { res.locked = true; break; }
+        try {
+          const kind = kindOf(src);
+          const st = await fsp.stat(src);
+          if (!kind || !st.isFile()) { res.failed++; continue; }
+          const hash = await quickHash(src, st.size);
+          let known = false;
+          if (lib.hashes.has(hash)) {
+            for (const it of lib.db.items.filter(i => i.hash === hash)) {
+              let f; try { f = lib.originalPath(it); } catch { continue; }
+              if (await sameFile(src, f)) { res.inLibrary++; known = true; break; }
+            }
+          }
+          if (!known) {
+            for (const rec of items.filter(i => i.hash === hash)) {
+              if (await this.sameAsHidden(rec.id, src)) { res.inHidden++; res.items.push({ src, id: rec.id }); known = true; break; }
+            }
+          }
+          if (known) continue;
+          const id = crypto.randomBytes(8).toString('hex');
+          const piece = (d) => this.fileOf(id, d) + '.tmp';
+          const made = [];
+          try {
+            const meta = await readMeta(src, kind, st);
+            const web = lib.constructor.isWebPhoto({ ext: path.extname(src).toLowerCase() });
+            await this.encryptFile(src, piece('files'), signal, key);
+            made.push('files');
+            const t = await lib.thumbBytes(src);
+            if (t) { await this.encryptBuffer(t.buf, piece('thumbs'), key); made.push('thumbs'); }
+            if (kind === 'photo' && !web) {
+              const p = await lib.previewBytes(src);
+              if (p) { await this.encryptBuffer(p, piece('previews'), key); made.push('previews'); }
+            }
+            if (signal?.aborted) throw Object.assign(new Error('stopped'), { code: 'ABORT_ERR' });
+            // The copy must open and match the source before it counts. Only then do the pieces get their names.
+            if (!await this.sameAsEncrypted(piece('files'), src)) throw new Error('The hidden copy did not match the original.');
+            const d = new Date(meta.taken);
+            const dest = path.join(lib.root, 'Originals', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), path.basename(src));
+            const rec = makeItem({ root: lib.root, dest, name: path.basename(src), kind, st, meta, hash });
+            rec.id = id;
+            if (t && !(meta.w && meta.h)) rec.ar = t.ar;
+            rec.hiddenAt = Date.now();
+            for (const d2 of made) await fsp.rename(piece(d2), this.fileOf(id, d2));
+            items.push(rec);
+            await this.saveIndex(key, items);
+            // Remembered like any hidden photo, so importing it into the library later finds it.
+            lib.db.hiddenHashes.push(hash); lib.hashes.add(hash); lib.save();
+            res.added++;
+            res.items.push({ src, id });
+          } catch (e) {
+            for (const d2 of ['files', 'thumbs', 'previews']) await fsp.rm(piece(d2), { force: true }).catch(() => {});
+            // renamed pieces of a file whose list entry was never written
+            if (!items.some(i => i.id === id)) for (const d2 of ['files', 'thumbs', 'previews']) await fsp.rm(this.fileOf(id, d2), { force: true }).catch(() => {});
+            throw e;
+          }
+        } catch (e) {
+          if (signal?.aborted || e?.code === 'ABORT_ERR') { res.cancelled = true; break; }
+          res.failed++;
+          console.error('hidden import failed', src, e.message);
+        } finally {
+          res.done++;
+          tell();
+        }
+      }
+      // A RAW + JPEG folder shows as pairs in Hidden too: same rules as the library (same folder,
+      // same name, taken within 2 s). Only list fields change.
+      if (res.added && lib.pairRawJpeg(items).length) await this.saveIndex(key, items);
+    } finally {
+      this.importing = false;
+    }
+    if (this.key !== key && !res.cancelled) res.locked = true;
+    tell();
+    return res;
   }
 }
 
