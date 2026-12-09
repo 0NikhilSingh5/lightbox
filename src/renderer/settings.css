@@ -4,6 +4,15 @@
 #tips-btn { position: relative; }
 .tips-dot { position: absolute; left: 25px; top: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar-bg, transparent); }
 
+/* Update row: shows only when an update is downloading or ready. Ready is the one that matters. */
+#update-btn { position: relative; }
+#update-btn .u-col { flex: 1; min-width: 0; display: block; }
+#update-btn .p-bar { display: block; margin-top: 4px; }
+#update-btn .p-bar .fill { display: block; }
+#update-btn.ready { color: var(--fg); }
+#update-btn.ready svg.i { color: var(--accent) !important; }
+.upd-dot { position: absolute; left: 25px; top: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar-bg, transparent); }
+
 /* The shared two-pane shell */
 #modal .box.settings, #modal .box.help {
   width: 860px; height: 600px; max-width: calc(100vw - 40px); max-height: calc(100vh - 80px);

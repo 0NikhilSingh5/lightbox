@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A small download icon in the bottom left of the sidebar while an update downloads. When it's ready, the icon turns orange and says "Update ready". The pop-up toast is gone.
 - The updater now reports what it's doing: checking, downloading with progress, ready. It also checks when the PC wakes up and when you come back to the window.
 
 ## 0.1.3

@@ -1713,7 +1713,30 @@ function changePassword() {
 $('#settings-btn').onclick = () => openSettings();
 // Tips opens Help at What's new. The dot shows after an update until Tips is opened once.
 $('#tips-btn').onclick = () => { $('.tips-dot').hidden = true; if (S.settings.version) localStorage.setItem('tipsSeen', S.settings.version); help('new'); };
-window.lb.onUpdate(v => toast(`Lightbox ${v} is ready`, 'Restart', () => window.lb.updateInstall(), 0));
+
+// The sidebar row for updates: hidden unless one is downloading or ready.
+function renderUpdate(s) {
+  S.update = s;
+  const btn = $('#update-btn');
+  const live = ['available', 'downloading', 'ready'].includes(s.status);
+  const ready = s.status === 'ready';
+  btn.hidden = !live;
+  btn.classList.toggle('ready', ready);
+  $('#u-text').textContent = ready ? 'Update ready' : 'Downloading update';
+  $('#u-bar').hidden = ready || !live;
+  $('#u-fill').style.width = (s.percent || 0) + '%';
+  $('.upd-dot').hidden = !ready;
+  btn.title = ready ? `Lightbox ${s.version} is ready. Click to restart.` : `Downloading Lightbox ${s.version || ''} · ${s.percent || 0}%`;
+}
+window.lb.updateState().then(renderUpdate);
+window.lb.onUpdateState(renderUpdate);
+$('#update-btn').onclick = () => {
+  if (S.update?.status !== 'ready') return toast(`Still downloading · ${S.update?.percent || 0}%`);
+  toast(`Restart Lightbox to install ${S.update.version}?`, 'Restart', async () => {
+    const err = await window.lb.updateInstall();
+    if (err) toast(err);
+  }, 8000, 'Later');
+};
 
 // ---------------------------------------------------------------- keyboard & mouse
 
