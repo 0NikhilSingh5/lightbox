@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The updater now reports what it's doing: checking, downloading with progress, ready. It also checks when the PC wakes up and when you come back to the window.
+
 ## 0.1.3
 
 - Tips in the sidebar, above Settings. It opens a What’s new page with quick tips, and shows a dot after each update until you open it.
