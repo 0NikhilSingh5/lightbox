@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5
+
+- A photo only counts as a duplicate when every byte matches the one in your library. Before, a look-alike could be skipped, or binned with Keep one copy.
+- If Lightbox was closed in the middle of an import, the photos it had already copied now show up the next time it starts.
+- If Hidden's list of photos gets damaged, Lightbox brings it back from a saved copy once you enter your password.
+- While an update waits for an import to finish, the update window says so.
 ## 0.1.4
 
 - Your library is now backed up every day and before each update. If the library index ever gets damaged, Lightbox restores it from the latest copy, or rebuilds it from your photos. It never starts empty.
