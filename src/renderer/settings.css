@@ -4,6 +4,20 @@
 #tips-btn { position: relative; }
 .tips-dot { position: absolute; left: 25px; top: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar-bg, transparent); }
 
+/* Update row: shows only when an update is downloading or ready. Ready is the one that matters. */
+#update-btn { position: relative; }
+#update-btn .u-col { flex: 1; min-width: 0; display: block; }
+#update-btn .p-bar { display: block; margin-top: 4px; }
+#update-btn .p-bar .fill { display: block; }
+#update-btn.ready { color: var(--fg); }
+#update-btn.ready svg.i { color: var(--accent) !important; }
+.upd-dot { position: absolute; left: 25px; top: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar-bg, transparent); }
+
+/* Update sheet */
+.upd-notes { max-height: 200px; overflow-y: auto; white-space: pre-wrap; margin: 0 0 14px; padding: 10px 12px; border-radius: 10px; background: var(--bg-3); border: .5px solid var(--line); color: var(--fg); font-size: 13px; line-height: 1.5; user-select: text; }
+.upd-err { margin: 0 0 12px; padding: 9px 12px; border-radius: 10px; color: var(--danger); background: var(--bg-3); border: .5px solid var(--danger); font-size: 13px; line-height: 1.45; }
+.upd-err[hidden] { display: none; }
+
 /* The shared two-pane shell */
 #modal .box.settings, #modal .box.help {
   width: 860px; height: 600px; max-width: calc(100vw - 40px); max-height: calc(100vh - 80px);
