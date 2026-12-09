@@ -89,6 +89,11 @@ function logError(where, e) {
   console.error(line);
   try { fs.appendFileSync(path.join(app.getPath('userData'), 'lightbox.log'), line); } catch { /* nowhere to write */ }
 }
+// A plain line in the same log, for things worth a record that aren't errors.
+function logNote(text) {
+  try { fs.appendFileSync(path.join(app.getPath('userData'), 'lightbox.log'), `${new Date().toISOString()} ${text}
+`); } catch { /* nowhere to write */ }
+}
 process.on('uncaughtException', e => logError('uncaught', e));
 process.on('unhandledRejection', e => logError('unhandled rejection', e));
 
@@ -423,6 +428,33 @@ async function checkAfterUpdate() {
     .catch(e => logError('library check after update', e));
 }
 
+// ---- photos an interrupted import left in Originals
+
+let adoptStarted = null; // the library this was already started for
+
+// Once per opened library, a few seconds after the window has it, so starting stays fast. If an
+// import is running, it waits for it to end instead of racing it. Only ever adds.
+function scheduleAdopt() {
+  if (!lib || adoptStarted === lib) return;
+  const mine = adoptStarted = lib;
+  const attempt = async (tries) => {
+    if (lib !== mine) return; // another library was opened meanwhile
+    if (mine.importing || busy) {
+      if (tries < 120) setTimeout(() => attempt(tries + 1), 5000); // up to 10 minutes
+      return;
+    }
+    try {
+      const r = await mine.adoptUnlisted();
+      if (r.busy && tries < 120) return setTimeout(() => attempt(tries + 1), 5000);
+      if (r.added || r.hidden || r.duplicates) {
+        logNote(`adopt at start: added ${r.added}, left ${r.hidden} hidden-photo copies and ${r.duplicates} duplicates alone`);
+      }
+      if (r.added) send('library:adopted', { added: r.added });
+    } catch (e) { logError('adopt at start', e); }
+  };
+  setTimeout(() => attempt(0), 4000);
+}
+
 // ---- before an update installs
 
 let preparedFor = null; // the update version the library has already been saved and checked for
@@ -459,7 +491,7 @@ updates.beforeInstall = async () => {
 
 function ipc() {
   ipcMain.handle('lib:get', () => {
-    if (lib) { rendererReady = true; kickPending(); }
+    if (lib) { rendererReady = true; kickPending(); scheduleAdopt(); }
     if (!lib) return { error: libError || { message: 'The library isn’t open.' }, items: [], albums: [], devices: devices.devices };
     return { ...lib.snapshot(), devices: devices.devices, importing: lib.importing, damaged: lib.damaged || null, restored: lib.restored, rebuilt: lib.rebuilt, skipped: lib.skipped || 0, check: checkResult, configBroken };
   });
