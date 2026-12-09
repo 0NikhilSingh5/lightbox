@@ -359,6 +359,18 @@ class Library extends EventEmitter {
     this.committed = gen;
   }
 
+  // Writes the index right now, even if nothing is waiting to be saved. For quitting, and for
+  // taking a copy of it, where the file on disk has to be the latest.
+  writeSync() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    const gen = ++this.gen;
+    const tmp = `${this.dbFile}.${gen}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.db));
+    fs.renameSync(tmp, this.dbFile);
+    this.committed = gen;
+  }
+
   // At quit: don't leave a half-copied file behind.
   abortCopy() {
     if (this.partFile) { try { fs.rmSync(this.partFile, { force: true }); } catch { /* gone */ } }
