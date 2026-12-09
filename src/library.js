@@ -215,12 +215,7 @@ class Library extends EventEmitter {
     }
     this.db = db;
     if (db.dropped) { await this.reconcile(); this.reindexed = true; }
-    this.byId = new Map(this.db.items.map(i => [i.id, i]));
-    this.hashes = new Set(this.db.items.map(i => i.hash));
-    this.known = new Set(this.db.items.map(i => keyOf(i.name, i.size)));
-    if (!Array.isArray(this.db.hiddenHashes)) this.db.hiddenHashes = [];
-    if (!Array.isArray(this.db.cleanupKept)) this.db.cleanupKept = [];
-    for (const h of this.db.hiddenHashes) this.hashes.add(h);
+    this.buildMaps();
     if (this.restored) this.restored.missing = (await this.checkOriginals()).length;
     if (!fs.existsSync(this.dbFile) || this.damaged || this.restored || this.rebuilt || this.reindexed) await this.flush();
     if (fresh || !fs.existsSync(path.join(this.root, 'desktop.ini'))) await this.packageFolder().catch(() => {});
@@ -231,6 +226,29 @@ class Library extends EventEmitter {
     // Not on the start that just recovered the index: let the person see the library first.
     if (old.length && !this.restored && !this.rebuilt) await this.purge(old).catch(() => {});
     fsp.rm(path.join(this.cache, 'staging'), { recursive: true, force: true }).catch(() => {});
+  }
+
+  // The lookup tables that go with the index, rebuilt whenever the index is replaced.
+  buildMaps() {
+    this.byId = new Map(this.db.items.map(i => [i.id, i]));
+    this.hashes = new Set(this.db.items.map(i => i.hash));
+    this.known = new Set(this.db.items.map(i => keyOf(i.name, i.size)));
+    if (!Array.isArray(this.db.hiddenHashes)) this.db.hiddenHashes = [];
+    if (!Array.isArray(this.db.cleanupKept)) this.db.cleanupKept = [];
+    for (const h of this.db.hiddenHashes) this.hashes.add(h);
+  }
+
+  // Swaps in an index from a snapshot, on a library that is already open. The index it replaces
+  // is kept next to it. Photos that are in Originals but not in the snapshot are added.
+  async restoreFrom(snap) {
+    const db = await readIndex(snap.file);
+    if (!db.items.length) throw new Error('That copy of the index has no photos in it.');
+    await fsp.copyFile(this.dbFile, this.dbFile + '.replaced-' + Date.now()).catch(() => {});
+    this.db = db;
+    const reconciled = await this.reconcile();
+    this.buildMaps();
+    await this.flush();
+    return { from: snap.name, time: snap.time, items: db.items.length, reconciled };
   }
 
   // The index can't be used, but there are photos. Use the newest copy of the index that opens
