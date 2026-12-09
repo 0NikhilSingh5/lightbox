@@ -1551,8 +1551,10 @@ async function openSettings(section) {
     }
     if (s === 'lock') { applyVault(await window.lb.vaultLock()); closeModal(); render(); }
     if (s === 'switch') {
-      const snap = await window.lb.chooseLibrary();
-      if (snap) { closeModal(); load(snap); toast('Switched library'); }
+      try {
+        const snap = await window.lb.chooseLibrary();
+        if (snap) { closeModal(); load(snap); toast('Switched library'); }
+      } catch (err) { toast(errText(err), null, null, 8000); } // the current library stays open
     }
     if (s === 'pw') changePassword();
     if (s === 'update') window.lb.updateInstall();
@@ -1829,15 +1831,25 @@ function showLibraryError(err) {
   e.hidden = false;
   const where = err.path ? `<p class="path">${esc(err.path)}</p>` : '';
   const copy = err.copy ? `<p class="small">Your old settings file was kept as <span class="path">${esc(err.copy)}</span></p>` : '';
-  e.innerHTML = `<div class="e lib-err">${icon(err.kind === 'config' ? 'gear' : 'drive')}
-    <h2>${err.kind === 'config' ? 'Lightbox lost track of your library' : 'Can’t find your library'}</h2>
-    <p>${esc(err.message)}</p>${where}${copy}
-    <div class="row">${err.kind !== 'config' ? '<button class="btn primary" data-le="retry">Try Again</button>' : ''}
-    <button class="btn ${err.kind === 'config' ? 'primary' : ''}" data-le="choose">Find My Library…</button></div>
+  // A library inside a folder that gets wiped (Lightbox's own folder is replaced on every update).
+  // It hasn't been opened or touched. The person moves it, then points Lightbox at the new place.
+  const risky = { install: 'inside Lightbox’s own folder. Every update replaces that folder, so your photos could be removed', settings: 'inside Lightbox’s settings folder, which is cleared when Lightbox is uninstalled', temp: 'in the Windows temp folder, which Windows clears out' }[err.reason];
+  const kind = err.kind === 'location'
+    ? { icon: 'folder', title: 'Your library isn’t in a safe place', text: `Your library is ${risky}. Lightbox hasn’t touched it. Move the library folder somewhere safe, like Pictures or another drive, then choose Find My Library and pick it.` }
+    : err.kind === 'config'
+      ? { icon: 'gear', title: 'Lightbox lost track of your library', text: err.message }
+      : { icon: 'drive', title: 'Can’t find your library', text: err.message };
+  e.innerHTML = `<div class="e lib-err">${icon(kind.icon)}
+    <h2>${kind.title}</h2>
+    <p>${esc(kind.text)}</p>${where}${copy}
+    <div class="row">${err.kind === 'missing' ? '<button class="btn primary" data-le="retry">Try Again</button>' : ''}
+    ${err.kind === 'location' ? '<button class="btn" data-le="show">Show Folder</button>' : ''}
+    <button class="btn ${err.kind === 'missing' ? '' : 'primary'}" data-le="choose">Find My Library…</button></div>
     <div class="err" id="le-err"></div></div>`;
   e.onclick = async (ev) => {
     const a = ev.target.closest('[data-le]')?.dataset.le;
     if (!a) return;
+    if (a === 'show') return window.lb.revealSource(err.path);
     try {
       const snap = a === 'retry' ? await window.lb.retryLibrary() : await window.lb.chooseLibrary();
       if (!snap) return;
