@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
+- Your library is now backed up every day and before each update. If the library index ever gets damaged, Lightbox restores it from the latest copy, or rebuilds it from your photos. It never starts empty.
+- Before an update installs, Lightbox finishes any import, saves everything and checks your photo count. After the update it checks again.
+- Lightbox won't let you put the library in a folder that updates or Windows clean out, like its own install folder or temp.
 - Click the update icon to see what's new in a sheet, then Restart Now or Later. Settings › Updates shows the update's progress and has a Check Now button.
 - A small download icon in the bottom left of the sidebar while an update downloads. When it's ready, the icon turns orange and says "Update ready". The pop-up toast is gone.
 - The updater now reports what it's doing: checking, downloading with progress, ready. It also checks when the PC wakes up and when you come back to the window.
