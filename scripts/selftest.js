@@ -382,6 +382,12 @@ async function run() {
       ok(!by('SPLIT.JPG').raw && !by('SPLIT.ARW').rawOf && by('SPLIT.JPG').file.split('/')[2] !== by('SPLIT.ARW').file.split('/')[2], 'pairs: the same name in different folders is not paired');
       ok(!by('TWO.JPG').raw && !by('TWO.JPEG').raw && !by('TWO.DNG').rawOf, 'pairs: two JPEGs for one RAW: none is paired');
       ok(rl.db.items.filter(i => i.rawOf).length === 2 && rl.db.items.filter(i => !i.rawOf).length === 9, 'pairs: 9 things to show for 11 files');
+      // Camera numbers roll over: the same name in the same month can be two different shots.
+      const fake = (t1, t2) => [{ id: 'fj', kind: 'photo', name: 'ROLL.JPG', file: 'Originals/2024/01/ROLL.JPG', taken: t1 }, { id: 'fr', kind: 'photo', name: 'ROLL.CR2', file: 'Originals/2024/01/ROLL.CR2', taken: t2 }];
+      const far = fake('2024-01-05T10:00:00Z', '2024-01-20T15:00:00Z'); rl.pairRawJpeg(far);
+      ok(!far[0].raw && !far[1].rawOf, 'pairs: same name but shot days apart is not paired');
+      const near = fake('2024-01-05T10:00:00Z', '2024-01-05T10:00:01Z'); rl.pairRawJpeg(near);
+      ok(near[0].raw === 'fr' && near[1].rawOf === 'fj', 'pairs: a second apart still pairs');
       const before = listOriginalsOf(rroot);
       await rl.flush();
 

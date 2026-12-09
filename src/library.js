@@ -736,6 +736,10 @@ class Library extends EventEmitter {
     for (const g of groups.values()) {
       if (g.raws.length !== 1 || g.jpgs.length !== 1) continue;
       const [raw] = g.raws, [jpg] = g.jpgs;
+      // Camera file numbers repeat, so a name match alone could join two different shots. A real
+      // pair is written at the same moment. Without both dates, leave them apart.
+      const gap = Math.abs(new Date(raw.taken) - new Date(jpg.taken));
+      if (!(gap <= 2000)) continue;
       jpg.raw = raw.id;
       raw.rawOf = jpg.id;
       changed.push(jpg, raw);
