@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('lb', {
   setSettings: invoke('settings:set'),
   updateInstall: invoke('update:install'),
   onUpdate: on('update:ready'),
+  onUpdateNote: on('update:note'),
   theme: invoke('theme:get'),
   setTheme: invoke('theme:set'),
   onTheme: on('theme'),

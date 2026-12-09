@@ -1716,6 +1716,8 @@ $('#settings-btn').onclick = () => openSettings();
 // Tips opens Help at What's new. The dot shows after an update until Tips is opened once.
 $('#tips-btn').onclick = () => { $('.tips-dot').hidden = true; if (S.settings.version) localStorage.setItem('tipsSeen', S.settings.version); help('new'); };
 window.lb.onUpdate(v => toast(`Lightbox ${v} is ready`, 'Restart', () => window.lb.updateInstall(), 0));
+// The update is waiting, or was held back to keep the library safe.
+window.lb.onUpdateNote(t => toast(t, null, null, 9000));
 
 // ---------------------------------------------------------------- keyboard & mouse
 

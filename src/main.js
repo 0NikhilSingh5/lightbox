@@ -5,6 +5,7 @@ const fsp = fs.promises;
 const { Readable } = require('stream');
 const { Library, kindOf } = require('./library');
 const snapshots = require('./snapshots');
+const updatePrep = require('./updateprep');
 const { unsafeLocation, WHY } = require('./location');
 const { Vault } = require('./vault');
 const { DeviceWatcher, listPhone, copyFromPhone } = require('./devices');
@@ -398,6 +399,39 @@ function kickPending() {
   if (pendingAdd.size && !addTimer) addTimer = setTimeout(runPending, 800);
 }
 
+// ---- before an update installs
+
+let preparedFor = null; // the update version the library has already been saved and checked for
+
+function rememberForUpdate() {
+  config.lastGoodVersion = app.getVersion();
+  config.preUpdateCount = lib.db.items.length;
+  saveConfig();
+}
+
+// Restart to Update: wait for imports and backups, save the index, copy it, check the copy.
+// Throws if any of that fails, and then the update isn't installed.
+updates.beforeInstall = async () => {
+  if (!lib) return; // no library open, nothing to protect
+  try {
+    await updatePrep.prepareForUpdate({
+      lib,
+      version: app.getVersion(),
+      isBusy: () => (busy || lib.importing) ? 'importing' : (backups?.job || backups?.queue?.length) ? 'backing up' : null,
+      say: t => send('update:note', t),
+    });
+    rememberForUpdate();
+    preparedFor = updates.ready;
+  } catch (e) {
+    // Our own messages are already plain. Anything else (a disk error, say) is logged in full and
+    // the person gets a sentence they can act on.
+    logError('before update', e);
+    if (/^Lightbox /.test(e.message)) throw e;
+    throw new Error('Lightbox couldn’t save a copy of your library first, so it didn’t update. Your photos are fine. Check the drive has free space.');
+  }
+};
+updates.on('blocked', t => { logError('update held back', t); send('update:note', t); });
+
 function ipc() {
   ipcMain.handle('lib:get', () => {
     if (lib) { rendererReady = true; kickPending(); }
@@ -684,4 +718,14 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { devices.stop(); watcher?.stop(); busy?.abort(); backups?.cancel(); smart?.stop(); lib?.abortCopy(); lib?.flushSync(); });
+app.on('before-quit', () => {
+  devices.stop(); watcher?.stop(); busy?.abort(); backups?.cancel(); smart?.stop(); lib?.abortCopy(); lib?.flushSync();
+  // electron-updater also installs a downloaded update on a normal quit, without the Restart
+  // button. So the same copy is made here, in one go. If it can't be made, the update waits.
+  if (updates.ready && lib && preparedFor !== updates.ready) {
+    try { updatePrep.copyForUpdateSync(lib, app.getVersion()); rememberForUpdate(); preparedFor = updates.ready; } catch (e) {
+      logError('library copy before update', e);
+      try { updates.updater.autoInstallOnAppQuit = false; } catch { /* nothing to switch off */ }
+    }
+  }
+});

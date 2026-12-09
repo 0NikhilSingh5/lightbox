@@ -45,8 +45,14 @@ class Updates extends EventEmitter {
 
   // Silent install, then open the new version straight away. Quitting runs the usual
   // before-quit tidy-up, so the library is saved and Hidden is locked.
-  install() {
-    if (this.ready) this.updater.quitAndInstall(true, true);
+  // beforeInstall saves and checks the library first. If it says no, nothing is installed.
+  async install() {
+    if (!this.ready) return;
+    try { await this.beforeInstall?.(); } catch (e) {
+      this.emit('blocked', e?.message || String(e));
+      return;
+    }
+    this.updater.quitAndInstall(true, true);
   }
 }
 
