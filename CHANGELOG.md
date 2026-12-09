@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- Tips in the sidebar, above Settings. It opens a What’s new page with quick tips, and shows a dot after each update until you open it.
+
 ## 0.1.2
 
 - Right-click photos, videos or a folder in Explorer and choose Add to Lightbox, or use Send to.
