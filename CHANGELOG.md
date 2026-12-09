@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- In whole-photo view, badges like RAW + JPEG and the selection now sit on the photo itself, not in the empty space around it.
+- Switching between square tiles and whole photos now glides each photo into shape instead of jumping.
+
 ## 0.1.7
 
 - Bursts show as one photo with a Burst badge and the number of shots. Open it to see every shot in a strip and pick the cover. Deleting, hiding and exporting take the whole burst. Photos are only grouped when they carry a real burst sign: BURST in a phone's file name, a Samsung numbered series, or an iPhone's burst id. Bursts already in your library are grouped the next time it opens. iPhone bursts already in your library are found once, quietly in the background, after the next start. No file is moved or changed. They group inside Hidden too.

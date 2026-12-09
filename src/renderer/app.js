@@ -642,7 +642,14 @@ async function action(a, e) {
   switch (a) {
     case 'zoom-in': return grid.zoom(1);
     case 'zoom-out': return grid.zoom(-1);
-    case 'square': S.square = !S.square; localStorage.square = S.square ? '1' : '0'; return render({ scroll: 'keep', keepSel: true });
+    case 'square': {
+      S.square = !S.square; localStorage.square = S.square ? '1' : '0';
+      // Each photo grows from its square crop to the whole picture, or back, instead of jumping.
+      const cv = $('#canvas');
+      cv.classList.add('morph');
+      clearTimeout(cv.morphT); cv.morphT = setTimeout(() => cv.classList.remove('morph'), 450);
+      return render({ scroll: 'keep', keepSel: true });
+    }
     case 'filter': S.filter.on = !S.filter.on; if (!S.filter.on) { Object.assign(S.filter, { preset: 'all', from: null, to: null, kind: 'all', q: '' }); S.sem = null; } render({ scroll: 'keep', keepSel: true }); if (S.filter.on) $('#f-q')?.focus(); return;
     case 'clear-filter': Object.assign(S.filter, { preset: 'all', from: null, to: null, kind: 'all', q: '' }); S.sem = null; return render({ scroll: 'bottom' });
     case 'search': if (!S.filter.on) return action('filter'); $('#f-q')?.focus(); $('#f-q')?.select(); return;
