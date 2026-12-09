@@ -17,6 +17,7 @@ const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 const { Readable, Transform } = require('stream');
 const snapshots = require('./snapshots');
+const { partsOf } = require('./groups');
 
 const CHECK = 'lightbox-vault-v1';
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -288,7 +289,7 @@ class Vault {
     this.need();
     const moved = [];
     const all = new Set(ids);
-    for (const id of ids) { const it = lib.byId.get(id); if (it?.live) all.add(it.live); }
+    for (const id of ids) for (const p of partsOf(lib.byId.get(id))) all.add(p);
     for (const id of all) {
       const it = lib.byId.get(id);
       if (!it) continue;
@@ -318,7 +319,7 @@ class Vault {
   async unhide(lib, ids) {
     this.need();
     const all = new Set(ids);
-    for (const id of ids) { const it = this.items.find(i => i.id === id); if (it?.live) all.add(it.live); }
+    for (const id of ids) for (const p of partsOf(this.items.find(i => i.id === id))) all.add(p);
     for (const id of all) {
       const rec = this.items.find(i => i.id === id);
       if (!rec) continue;
@@ -344,7 +345,7 @@ class Vault {
   async remove(lib, ids) {
     this.need();
     const all = new Set(ids);
-    for (const id of ids) { const it = this.items.find(i => i.id === id); if (it?.live) all.add(it.live); }
+    for (const id of ids) for (const p of partsOf(this.items.find(i => i.id === id))) all.add(p);
     for (const id of all) {
       const rec = this.items.find(i => i.id === id);
       for (const d of ['files', 'thumbs', 'previews']) await fsp.rm(this.fileOf(id, d), { force: true });

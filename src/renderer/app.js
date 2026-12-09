@@ -81,11 +81,15 @@ const urls = {
   },
   media: (it) => WEB_VIDEO.has(it.ext) ? `lb://${isVault(it) ? 'vmedia' : 'media'}/${it.id}` : null,
   live: (it) => `lb://${isVault(it) ? 'vmedia' : 'media'}/${it.live}`,
+  // The RAW half of a RAW + JPEG pair. RAW never plays in Chromium, so it is always the preview.
+  raw: (it) => `lb://${isVault(it) ? 'vpreview' : 'preview'}/${it.raw}`,
 };
 
 // ---------------------------------------------------------------- lists for each view
 
-const isShown = (i) => !i.deleted && !i.liveOf;
+// A part of a group (a Live Photo's clip, a RAW next to its JPEG) is not a tile of its own.
+const isPart = (i) => !!(i.liveOf || i.rawOf);
+const isShown = (i) => !i.deleted && !isPart(i);
 const byTaken = (a, b) => a.taken - b.taken;
 
 function baseList(view = S.view) {
@@ -95,8 +99,8 @@ function baseList(view = S.view) {
   if (view === 'videos') return all.filter(i => isShown(i) && i.kind === 'video').sort(byTaken);
   if (view === 'screenshots') return all.filter(i => isShown(i) && i.screenshot).sort(byTaken);
   if (view === 'recent') return all.filter(i => isShown(i) && i.added > Date.now() - 30 * DAY).sort((a, b) => a.added - b.added || a.taken - b.taken);
-  if (view === 'deleted') return all.filter(i => i.deleted && !i.liveOf).sort((a, b) => a.deleted - b.deleted);
-  if (view === 'hidden') return [...S.vault.items.values()].filter(i => !i.liveOf).sort(byTaken);
+  if (view === 'deleted') return all.filter(i => i.deleted && !isPart(i)).sort((a, b) => a.deleted - b.deleted);
+  if (view === 'hidden') return [...S.vault.items.values()].filter(i => !isPart(i)).sort(byTaken);
   if (view.startsWith('album:')) {
     const a = S.albums.find(x => 'album:' + x.id === view);
     return a ? a.items.map(id => S.items.get(id)).filter(i => i && isShown(i)).sort(byTaken) : [];
@@ -186,6 +190,7 @@ const grid = new Grid(scroller, $('#canvas'), {
     if (e.kind === 'video') h += `<div class="b br">${e.duration ? fmt.dur(e.duration) : icon('play')}</div>`;
     if (e.fav) h += `<div class="b bl">${icon('heartFill')}</div>`;
     if (e.live) h += `<div class="b tl">${icon('live')}</div>`;
+    if (e.raw) h += `<div class="b tl tag">RAW + JPEG</div>`;
     if (S.view === 'deleted') {
       const left = Math.max(0, Math.ceil((e.deleted + TRASH_DAYS * DAY - Date.now()) / DAY));
       h += `<div class="b br">${left} day${left === 1 ? '' : 's'}</div>`;
@@ -212,6 +217,7 @@ const viewer = new Viewer({
   fullUrl: urls.full,
   mediaUrl: urls.media,
   liveUrl: urls.live,
+  rawUrl: urls.raw,
   revealTile: (id) => {
     if (S.view === 'cleanup') return $(`.cl-tile[data-id="${id}"]`)?.getBoundingClientRect() || null;
     if (!grid.index.has(id)) return null;
@@ -821,7 +827,7 @@ function infoPanel(it, el) {
       <dt>Added</dt><dd>${it.added ? fmt.day(it.added) : '—'}</dd>
     </dl></div>
     <div class="grp"><dl>
-      <dt>Kind</dt><dd>${it.kind === 'video' ? 'Video' : it.live ? 'Live Photo' : 'Photo'} · ${esc((it.ext || (/\.[^.]+$/.exec(it.name || '') || [''])[0]).slice(1).toUpperCase())}</dd>
+      <dt>Kind</dt><dd>${it.kind === 'video' ? 'Video' : it.live ? 'Live Photo' : it.raw ? 'Photo · RAW + JPEG' : 'Photo'} · ${esc((it.ext || (/\.[^.]+$/.exec(it.name || '') || [''])[0]).slice(1).toUpperCase())}</dd>
       ${it.w ? `<dt>Size</dt><dd>${it.w.toLocaleString()} × ${it.h.toLocaleString()} · ${(it.w * it.h / 1e6).toFixed(1)} MP</dd>` : ''}
       <dt>File</dt><dd>${fmt.size(it.size)}</dd>
       ${it.duration ? `<dt>Length</dt><dd>${fmt.dur(it.duration)}</dd>` : ''}
@@ -1494,7 +1500,7 @@ function settingsPane(id, st, theme) {
   const all = [...S.items.values()];
   const total = all.reduce((s, i) => s + (i.size || 0), 0);
   if (id === 'general') return card(
-    row('Library', `<span class="path">${esc(st.libraryPath)}</span>${fmt.count(all.filter(i => !i.liveOf))} · ${fmt.size(total)}`, '<button class="btn" data-s="switch">Switch…</button>'),
+    row('Library', `<span class="path">${esc(st.libraryPath)}</span>${fmt.count(all.filter(i => !isPart(i)))} · ${fmt.size(total)}`, '<button class="btn" data-s="switch">Switch…</button>'),
   ) + card(
     row('Keep one copy', 'Imports from folders on this PC move the files into the library. Copies already in the library go to the Recycle Bin. Cards and phones are always copied.', `<button class="switch ${S.settings.moveImports ? 'on' : ''}" data-s="move" title="Keep one copy"></button>`),
   );

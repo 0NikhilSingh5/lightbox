@@ -32,6 +32,9 @@ const kindOf = (file) => {
   const ext = path.extname(file).toLowerCase();
   return PHOTO_EXT.has(ext) ? 'photo' : VIDEO_EXT.has(ext) ? 'video' : null;
 };
+const { partsOf } = require('./groups');
+const RAW_EXT = new Set(['.dng', '.cr2', '.cr3', '.nef', '.arw', '.orf', '.rw2', '.raf', '.srw', '.pef']);
+const RAW_COVER = new Set(['.jpg', '.jpeg', '.heic', '.heif']);
 const newId = () => crypto.randomBytes(8).toString('hex');
 const keyOf = (name, size) => name.toLowerCase() + ':' + size;
 
@@ -238,6 +241,8 @@ class Library extends EventEmitter {
     this.db = db;
     if (db.dropped) { await this.reconcile(); this.reindexed = true; }
     this.buildMaps();
+    // Libraries from before RAW + JPEG pairs get their pairs grouped here. Only index fields change.
+    if (this.pairRawJpeg().length) this.reindexed = true;
     if (this.restored) this.restored.missing = (await this.checkOriginals()).length;
     if (!fs.existsSync(this.dbFile) || this.damaged || this.restored || this.rebuilt || this.reindexed) await this.flush();
     if (fresh || !fs.existsSync(path.join(this.root, 'desktop.ini'))) await this.packageFolder().catch(() => {});
@@ -291,7 +296,7 @@ class Library extends EventEmitter {
     const items = await this.itemsFromFiles(files);
     this.skipped = files.length - items.length;
     db = { version: 1, items, albums: [] };
-    if (items.length) { this.pairLivePhotos(items); this.rebuilt = items.length; }
+    if (items.length) { this.pairLivePhotos(items); this.pairRawJpeg(items); this.rebuilt = items.length; }
     return db;
   }
 
@@ -312,6 +317,7 @@ class Library extends EventEmitter {
     this.skipped = (this.skipped || 0) + extra.length - items.length;
     this.db.items.push(...items);
     this.pairLivePhotos(items);
+    this.pairRawJpeg();
     return items.length;
   }
 
@@ -361,7 +367,7 @@ class Library extends EventEmitter {
     }
     out.added = out.items.length;
     if (out.added) {
-      const hidden = this.pairLivePhotos(out.items);
+      const hidden = this.pairLivePhotos(out.items).concat(this.pairRawJpeg());
       await this.flush();
       this.emit('added', out.items);
       if (hidden.length) this.emit('changed', hidden);
@@ -612,7 +618,7 @@ class Library extends EventEmitter {
         job.done++;
         flushBatch(false);
       }
-      const hidden = this.pairLivePhotos(added);
+      const hidden = this.pairLivePhotos(added).concat(this.pairRawJpeg());
       flushBatch(true);
       if (hidden.length) this.emit('changed', hidden);
       this.save();
@@ -703,6 +709,44 @@ class Library extends EventEmitter {
     return hidden;
   }
 
+  // A RAW and a JPEG/HEIC of the same shot, in the same folder with the same name, show as one
+  // item: the JPEG is shown (`raw` = the RAW's id), the RAW is hidden (`rawOf` = the JPEG's id).
+  // Looks at the whole library so a RAW imported later still finds its JPEG. Two or more
+  // candidates for one name pair with nothing. No file is touched. Returns the items it changed.
+  pairRawJpeg(items = this.db.items) {
+    const byId = new Map(items.map(i => [i.id, i]));
+    const changed = [];
+    // A link is only good if both ends agree. Anything else (a half-deleted pair, an older
+    // version that removed one side) would leave a photo hidden for nothing.
+    for (const i of items) {
+      if (i.raw && byId.get(i.raw)?.rawOf !== i.id) { delete i.raw; changed.push(i); }
+      if (i.rawOf && byId.get(i.rawOf)?.raw !== i.id) { delete i.rawOf; changed.push(i); }
+    }
+    const groups = new Map();
+    for (const i of items) {
+      if (i.kind !== 'photo' || i.deleted || i.raw || i.rawOf || i.live || i.liveOf || !i.name) continue;
+      const ext = path.extname(i.name).toLowerCase();
+      const side = RAW_EXT.has(ext) ? 'raws' : RAW_COVER.has(ext) ? 'jpgs' : null;
+      if (!side) continue;
+      const key = path.posix.dirname(i.file).toLowerCase() + '/' + i.name.slice(0, -ext.length).toLowerCase();
+      let g = groups.get(key);
+      if (!g) groups.set(key, g = { raws: [], jpgs: [] });
+      g[side].push(i);
+    }
+    for (const g of groups.values()) {
+      if (g.raws.length !== 1 || g.jpgs.length !== 1) continue;
+      const [raw] = g.raws, [jpg] = g.jpgs;
+      // Camera file numbers repeat, so a name match alone could join two different shots. A real
+      // pair is written at the same moment. Without both dates, leave them apart.
+      const gap = Math.abs(new Date(raw.taken) - new Date(jpg.taken));
+      if (!(gap <= 2000)) continue;
+      jpg.raw = raw.id;
+      raw.rawOf = jpg.id;
+      changed.push(jpg, raw);
+    }
+    return changed;
+  }
+
   // Forget a fingerprint, unless a photo that stays still has it (two different photos can share one).
   releaseHash(hash, going) {
     if (!this.db.items.some(i => i.hash === hash && !going.has(i.id))) this.hashes.delete(hash);
@@ -765,9 +809,9 @@ class Library extends EventEmitter {
         if (v === null || v === false) delete it[k]; else it[k] = v;
       }
       changed.push(it);
-      if (it.live) {
-        const clip = this.byId.get(it.live);
-        if (clip && 'deleted' in patch) { if (patch.deleted) clip.deleted = patch.deleted; else delete clip.deleted; changed.push(clip); }
+      for (const pid of partsOf(it)) {
+        const part = this.byId.get(pid);
+        if (part && 'deleted' in patch) { if (patch.deleted) part.deleted = patch.deleted; else delete part.deleted; changed.push(part); }
       }
     }
     this.save();
@@ -779,7 +823,7 @@ class Library extends EventEmitter {
   // and its id is returned, so the person can choose to delete it permanently instead.
   async purge(ids, { permanent = false } = {}) {
     const all = new Set(ids);
-    for (const id of ids) { const it = this.byId.get(id); if (it?.live) all.add(it.live); }
+    for (const id of ids) for (const p of partsOf(this.byId.get(id))) all.add(p);
     const stuck = [];
     for (const id of [...all]) {
       const it = this.byId.get(id);
@@ -800,6 +844,11 @@ class Library extends EventEmitter {
       this.thumbs.delete(id);
     }
     this.db.items = this.db.items.filter(i => !all.has(i.id));
+    // A pair that lost one side (the Recycle Bin refused the other) is two plain photos again.
+    for (const i of this.db.items) {
+      if (i.raw && all.has(i.raw)) delete i.raw;
+      if (i.rawOf && all.has(i.rawOf)) delete i.rawOf;
+    }
     for (const a of this.db.albums) a.items = a.items.filter(id => !all.has(id));
     this.save();
     if (all.size) { this.emit('removed', [...all]); this.emit('albums', this.db.albums); }

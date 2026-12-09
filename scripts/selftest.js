@@ -74,6 +74,12 @@ async function makePhotos(dir, from, to) {
   return out;
 }
 
+const listOriginalsOf = (r) => {
+  const out = [];
+  const go = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) go(f); else out.push(path.relative(r, f)); } };
+  go(path.join(r, 'Originals'));
+  return out.sort();
+};
 const open = async () => { const lib = new Library(root); await lib.open(); return lib; };
 const indexFile = () => path.join(root, 'database', 'library.json');
 const allThere = (lib) => lib.db.items.every(i => fs.existsSync(lib.originalPath(i)));
@@ -334,6 +340,113 @@ async function run() {
     ok(e3 && e3.code === 'EVAULTMETA' && !fs.existsSync(meta) && vfiles().length === 3, 'hidden: with meta.json missing, Hidden cannot be set up over the top of the hidden files');
     fs.writeFileSync(meta, goodMeta);
     ok(vfiles().length === 3, 'hidden: no hidden file was removed at any point');
+  }
+
+  // 12. RAW + JPEG. A RAW and a JPEG of the same shot (same folder, same name) show as one item.
+  // Only index fields change: no file is renamed, moved or deleted. Own small library.
+  {
+    const { Vault } = require(path.join(SRC, 'vault.js'));
+    const rroot = path.join(tmp, 'Pairs Library.lightbox');
+    const rsrc = path.join(srcDir, 'pairs');
+    fs.mkdirSync(rsrc, { recursive: true });
+    // A JPEG with a date in its EXIF, and a "RAW" next to it (just bytes: the pairing never reads it)
+    // that carries the same time, the way a camera writes both.
+    const shot = async (jpgName, rawName, i) => {
+      const [f] = await makePhotos(path.join(rsrc, '_gen' + i), i, i + 1);
+      const when = new Date(2024, i % 12, 1 + (i % 27), 10, i % 60, 0);
+      if (jpgName) { fs.renameSync(f, path.join(rsrc, jpgName)); fs.utimesSync(path.join(rsrc, jpgName), when, when); }
+      if (rawName) { fs.writeFileSync(path.join(rsrc, rawName), Buffer.from('not really a raw file ' + i + ' ' + 'x'.repeat(2000 + i))); fs.utimesSync(path.join(rsrc, rawName), when, when); }
+      return when;
+    };
+    await shot('IMG_A.JPG', 'IMG_A.CR2', 60);
+    await shot('IMG_B (2).JPG', 'IMG_B (2).cr2', 61);   // names and case as written
+    await shot(null, 'LONE.NEF', 62);                   // a RAW with no JPEG
+    await shot('LONE_JPG.jpg', null, 63);               // a JPEG with no RAW
+    await shot('SPLIT.JPG', null, 64);                  // same name, different months
+    await shot(null, 'SPLIT.ARW', 66);
+    await shot('TWO.JPG', 'TWO.DNG', 68);               // two JPEGs and a RAW: nothing is paired
+    await shot('TWO.JPEG', null, 80);   // 80 is the same month as 68
+    const files = fs.readdirSync(rsrc).filter(f => !f.startsWith('_gen')).map(f => path.join(rsrc, f));
+    const trashed = [];
+    const realTrash = require('electron').shell.trashItem;
+    require('electron').shell.trashItem = async (f) => { trashed.push(f); fs.rmSync(f, { force: true }); };
+    try {
+      const rl = new Library(rroot); await rl.open();
+      const r = await rl.importFiles(files, { move: false, label: 'selftest' });
+      const by = (n) => rl.db.items.find(i => i.name === n);
+      ok(r.added === 11 && r.failed === 0, 'pairs: 11 files imported (' + r.added + ' added, ' + r.failed + ' failed)');
+      const A = by('IMG_A.JPG'), Ar = by('IMG_A.CR2'), B = by('IMG_B (2).JPG'), Br = by('IMG_B (2).cr2');
+      ok(A.raw === Ar.id && Ar.rawOf === A.id, 'pairs: IMG_A.JPG + IMG_A.CR2 are one item, the JPEG shown');
+      ok(B.raw === Br.id && Br.rawOf === B.id, 'pairs: "IMG_B (2).JPG" + "IMG_B (2).cr2" pair as written, whatever the case');
+      ok(!by('LONE.NEF').rawOf && !by('LONE.NEF').raw, 'pairs: a lone RAW stays a normal item');
+      ok(!by('SPLIT.JPG').raw && !by('SPLIT.ARW').rawOf && by('SPLIT.JPG').file.split('/')[2] !== by('SPLIT.ARW').file.split('/')[2], 'pairs: the same name in different folders is not paired');
+      ok(!by('TWO.JPG').raw && !by('TWO.JPEG').raw && !by('TWO.DNG').rawOf, 'pairs: two JPEGs for one RAW: none is paired');
+      ok(rl.db.items.filter(i => i.rawOf).length === 2 && rl.db.items.filter(i => !i.rawOf).length === 9, 'pairs: 9 things to show for 11 files');
+      // Camera numbers roll over: the same name in the same month can be two different shots.
+      const fake = (t1, t2) => [{ id: 'fj', kind: 'photo', name: 'ROLL.JPG', file: 'Originals/2024/01/ROLL.JPG', taken: t1 }, { id: 'fr', kind: 'photo', name: 'ROLL.CR2', file: 'Originals/2024/01/ROLL.CR2', taken: t2 }];
+      const far = fake('2024-01-05T10:00:00Z', '2024-01-20T15:00:00Z'); rl.pairRawJpeg(far);
+      ok(!far[0].raw && !far[1].rawOf, 'pairs: same name but shot days apart is not paired');
+      const near = fake('2024-01-05T10:00:00Z', '2024-01-05T10:00:01Z'); rl.pairRawJpeg(near);
+      ok(near[0].raw === 'fr' && near[1].rawOf === 'fj', 'pairs: a second apart still pairs');
+      const before = listOriginalsOf(rroot);
+      await rl.flush();
+
+      // An index from before this change: no raw / rawOf fields at all. It loads, then pairs.
+      const idx = path.join(rroot, 'database', 'library.json');
+      const old = JSON.parse(fs.readFileSync(idx, 'utf8'));
+      for (const i of old.items) { delete i.raw; delete i.rawOf; }
+      fs.writeFileSync(idx, JSON.stringify(old));
+      let rl2 = new Library(rroot); await rl2.open();
+      await rl2.flush();
+      ok(rl2.db.items.length === 11 && rl2.db.items.filter(i => i.rawOf).length === 2, 'pairs: an index from before pairs loads, and its pairs are grouped at open');
+      ok(JSON.parse(fs.readFileSync(idx, 'utf8')).items.filter(i => i.rawOf).length === 2, 'pairs: and the grouping was saved');
+      ok(JSON.stringify(listOriginalsOf(rroot)) === JSON.stringify(before), 'pairs: no file was renamed, moved or deleted');
+      // A new version's index read by an older one: the RAW is just an item that has an extra field.
+      ok(rl2.db.items.every(i => i.id && i.file && fs.existsSync(rl2.originalPath(i))), 'pairs: every item, RAW too, is still a normal item with its file');
+
+      // A link that points nowhere (an older version removed one side) is dropped, nothing is hidden for nothing.
+      const raw2 = JSON.parse(fs.readFileSync(idx, 'utf8'));
+      raw2.items = raw2.items.filter(i => i.name !== 'IMG_A.JPG');
+      fs.writeFileSync(idx, JSON.stringify(raw2));
+      rl2 = new Library(rroot); await rl2.open();
+      ok(!rl2.db.items.find(i => i.name === 'IMG_A.CR2')?.rawOf, 'pairs: a RAW whose JPEG is gone is shown again');
+      await rl2.flush();
+      rl2 = new Library(rroot); await rl2.open(); // reconcile finds the JPEG again
+      await rl2.reconcile(); rl2.pairRawJpeg(); rl2.buildMaps();
+      ok(rl2.db.items.filter(i => i.rawOf).length === 2, 'pairs: a JPEG found later pairs with its RAW');
+
+      // Recently Deleted and back
+      const J = rl2.db.items.find(i => i.name === 'IMG_A.JPG');
+      rl2.update([J.id], { deleted: Date.now() });
+      ok(rl2.byId.get(J.raw).deleted, 'pairs: delete moves both to Recently Deleted');
+      rl2.update([J.id], { deleted: null });
+      ok(!rl2.byId.get(J.raw).deleted && !J.deleted, 'pairs: and restore brings both back');
+
+      // Hide and unhide keep both
+      const v = new Vault(rroot); await v.setup('a long enough password');
+      await v.hide(rl2, [J.id], Library.isWebPhoto);
+      ok(!rl2.byId.has(J.id) && !rl2.byId.has(J.raw) && v.items.length === 2, 'pairs: hide takes both files into Hidden');
+      await v.unhide(rl2, [J.id]);
+      const J2 = rl2.byId.get(J.id);
+      ok(J2 && rl2.byId.get(J.raw)?.rawOf === J.id && J2.raw === J.raw && v.items.length === 0 && fs.existsSync(rl2.originalPath(J2)) && fs.existsSync(rl2.originalPath(rl2.byId.get(J.raw))), 'pairs: unhide puts both back, still one pair');
+      v.lock();
+
+      // Purge of a pair: both go to the Recycle Bin (stubbed here)
+      const jp = rl2.originalPath(J2), rp = rl2.originalPath(rl2.byId.get(J.raw));
+      trashed.length = 0;
+      const pr = await rl2.purge([J.id]);
+      ok(pr.failed.length === 0 && trashed.includes(jp) && trashed.includes(rp) && !rl2.byId.has(J.id) && !rl2.byId.has(J.raw), 'pairs: purge sends both files to the Recycle Bin');
+      // One side stuck: the other is a normal photo again
+      const Bj = rl2.db.items.find(i => i.name === 'IMG_B (2).JPG'), Bp = rl2.originalPath(rl2.byId.get(Bj.raw));
+      const keep = require('electron').shell.trashItem;
+      require('electron').shell.trashItem = async (f) => { if (f === Bp) throw new Error('bin refused'); fs.rmSync(f, { force: true }); };
+      const pr2 = await rl2.purge([Bj.id]);
+      require('electron').shell.trashItem = keep;
+      const left = rl2.db.items.find(i => i.name === 'IMG_B (2).cr2');
+      ok(pr2.failed.length === 1 && left && !left.rawOf && fs.existsSync(Bp), 'pairs: when the bin refuses the RAW it stays, and shows on its own');
+    } finally {
+      require('electron').shell.trashItem = realTrash;
+    }
   }
 
   nothingLost('at the end');
