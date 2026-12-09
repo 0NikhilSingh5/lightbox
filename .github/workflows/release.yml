@@ -43,11 +43,9 @@ jobs:
       # shows), then how to install, then GitHub's list of merged pull requests. No changelog
       # entry, no release.
       - run: |
-          awk -v v="## ${TAG#v}" '$0==v{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > notes.md
+          awk -v v="## ${TAG#v}" '{sub(/\r$/,"")} $0==v{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md has no '## ${TAG#v}' section"; exit 1; }
-          printf '
-%s
-' "$INSTALL" >> notes.md
+          { echo; echo "$INSTALL"; } >> notes.md
           gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --title "Lightbox ${TAG#v}" --generate-notes --notes-file notes.md
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
