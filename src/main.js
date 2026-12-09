@@ -386,7 +386,7 @@ function ipc() {
   ipcMain.handle('lib:get', () => {
     if (lib) { rendererReady = true; kickPending(); }
     if (!lib) return { error: libError || { message: 'The library isn’t open.' }, items: [], albums: [], devices: devices.devices };
-    return { ...lib.snapshot(), devices: devices.devices, importing: lib.importing, damaged: lib.damaged || null, configBroken };
+    return { ...lib.snapshot(), devices: devices.devices, importing: lib.importing, damaged: lib.damaged || null, restored: lib.restored, rebuilt: lib.rebuilt, skipped: lib.skipped || 0, configBroken };
   });
   // From the "can't open your library" screen.
   ipcMain.handle('library:retry', async () => {
