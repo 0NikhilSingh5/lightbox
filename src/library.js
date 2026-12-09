@@ -530,6 +530,23 @@ class Library extends EventEmitter {
     this.emit('changed', [item]);
   }
 
+  // A thumbnail and a full-size JPEG made straight from a file that is not in the library (Hidden
+  // import). They come back as bytes: nothing is written to disk here. Null when Windows can't read it.
+  async thumbBytes(file) {
+    try {
+      const img = await nativeImage.createThumbnailFromPath(file, { width: THUMB_BOX, height: THUMB_BOX });
+      if (img.isEmpty()) return null;
+      const { width, height } = img.getSize();
+      return { buf: img.toJPEG(82), ar: +(width / height).toFixed(4) };
+    } catch { return null; }
+  }
+  async previewBytes(file) {
+    try {
+      const img = await nativeImage.createThumbnailFromPath(file, { width: PREVIEW_BOX, height: PREVIEW_BOX });
+      return img.isEmpty() ? null : img.toJPEG(90);
+    } catch { return null; }
+  }
+
   // A full-size JPEG for photos Chromium can't decode (HEIC, RAW, TIFF), via the Windows codecs.
   preview(id) {
     if (this.previews.has(id)) return this.previews.get(id);
@@ -895,4 +912,4 @@ class Library extends EventEmitter {
   }
 }
 
-module.exports = { Library, kindOf, quickHash, sameFile, isWebPhoto: (it) => WEB_PHOTO.has(it.ext), PHOTO_EXT, VIDEO_EXT };
+module.exports = { Library, kindOf, quickHash, sameFile, readMeta, makeItem, walk, isWebPhoto: (it) => WEB_PHOTO.has(it.ext), PHOTO_EXT, VIDEO_EXT };

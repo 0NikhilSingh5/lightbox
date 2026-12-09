@@ -353,7 +353,7 @@ function renderEmpty(list) {
       videos: ['video', 'No videos', 'Videos you import show up here.'],
       screenshots: ['screenshot', 'No screenshots', 'Screenshots you import show up here.'],
       deleted: ['trash', 'Nothing in Recently Deleted', 'Deleted items wait here for 30 days so you can get them back.'],
-      hidden: ['lock', 'Nothing hidden', 'Right-click a photo and choose Hide, or press Ctrl+L. Hidden photos are encrypted and only open with your password.'],
+      hidden: ['lock', 'Nothing hidden', 'Right-click a photo and choose Hide, or press Ctrl+L. Or use Import to hide photos from a folder without adding them to the library. Hidden photos are encrypted and only open with your password.'],
     }[S.view] || ['album', 'This album is empty', 'Right-click photos and choose Add to Album.'];
     h = `<div class="e">${icon(msg[0])}<h2>${msg[1]}</h2><p>${msg[2]}</p></div>`;
   }
@@ -467,7 +467,7 @@ function renderTools() {
     h += `<span class="tb-sep"></span>`;
   }
   if (S.view === 'deleted' && !n && grid.list.length) h += `<button class="btn" data-a="recover-all">Recover All</button><button class="btn danger" data-a="purge-all">Delete All</button><span class="tb-sep"></span>`;
-  if (S.view === 'hidden') h += `<button class="icon-btn" data-a="lock" title="Lock Hidden">${icon('lock')}</button>`;
+  if (S.view === 'hidden') h += `<button class="btn" data-a="hidden-import" title="Encrypt photos from this PC straight into Hidden" ${S.progress ? 'disabled' : ''}>Import</button><button class="icon-btn" data-a="lock" title="Lock Hidden">${icon('lock')}</button>`;
   h += filterBtn;
   if (!cards) {
     h += `<button class="icon-btn" data-a="square" title="${S.square ? 'Show whole photos' : 'Square tiles'}">${icon(S.square ? 'aspect' : 'square')}</button>`;
@@ -647,6 +647,13 @@ async function action(a, e) {
     case 'purge-all': return purge(grid.list.map(i => i.id));
     case 'add-album': return albumMenu(e, sel);
     case 'lock': applyVault(await window.lb.vaultLock()); return render();
+    case 'hidden-import': {
+      const r = e.target.closest('[data-a]').getBoundingClientRect();
+      return showMenu(e, [
+        { icon: 'plus', label: 'Photos and videos…', run: () => hiddenImport('files') },
+        { icon: 'folder', label: 'A folder…', run: () => hiddenImport('folder') },
+      ], { x: r.left, y: r.bottom + 4 });
+    }
     case 'import-folder': return importFolder();
     case 'device': return openDevice(S.devices[0]);
     case 'import-sel': return runImport(sel);
@@ -953,6 +960,39 @@ function applyVault(state) {
   else $('#hidden-state').innerHTML = S.vault.exists ? icon(S.vault.unlocked ? 'unlock' : 'lock') : '';
 }
 
+// Import from this PC straight into Hidden. The files are encrypted where they are, nothing is
+// added to the library. Afterwards the person decides what happens to the originals.
+async function hiddenImport(mode) {
+  let r;
+  try { r = await window.lb.vaultImport(mode); } catch (e) { return toast('Couldn’t import: ' + errText(e), null, null, 8000); }
+  if (!r) return;
+  if (!r.total) return toast('No photos or videos found there.');
+  applyVault(r);
+  const n = (k, one, many) => `${k.toLocaleString()} ${k === 1 ? one : many}`;
+  const lines = [];
+  if (r.added) lines.push(`${n(r.added, 'item is', 'items are')} now in Hidden.`);
+  if (r.inHidden) lines.push(`${n(r.inHidden, 'was', 'were')} already in Hidden.`);
+  if (r.inLibrary) lines.push(`${n(r.inLibrary, 'is', 'are')} already in your library. Hide ${r.inLibrary === 1 ? 'it' : 'them'} from there.`);
+  if (r.failed) lines.push(`${r.failed.toLocaleString()} couldn’t be hidden.`);
+  if (r.cancelled) lines.unshift('Stopped.');
+  if (r.locked) return toast(`Hidden locked, so the import stopped. ${n(r.added, 'item made', 'items made')} it in. Your originals were left where they are.`, null, null, 9000);
+  if (!r.removable) return toast(lines.join(' ') || 'Nothing to hide.', null, null, 8000);
+  // Keep them is the default, and so is closing the sheet.
+  const m = modal(`<h2>Remove the originals from ${esc(r.where)}?</h2><p>${esc(lines.join(' '))}</p><p>If you remove them, each file goes to the Recycle Bin only after its hidden copy is checked against it. Nothing is deleted for good.</p><div class="row"><button class="btn primary" data-keep data-cancel>Keep them</button><button class="btn" data-bin>Move to Recycle Bin</button></div>`);
+  $('[data-keep]', m).focus();
+  $('[data-keep]', m).onclick = () => { closeModal(); window.lb.vaultImportKeep(); };
+  $('[data-bin]', m).onclick = async () => {
+    closeModal();
+    try {
+      const o = await window.lb.vaultImportRemove();
+      const parts = [`${n(o.binned, 'original', 'originals')} moved to the Recycle Bin`];
+      if (o.mismatch) parts.push(`${n(o.mismatch, 'was', 'were')} kept: the hidden copy didn’t match`);
+      if (o.refused) parts.push(`${n(o.refused, 'was', 'were')} kept: the Recycle Bin wouldn’t take ${o.refused === 1 ? 'it' : 'them'}`);
+      toast(parts.join(' · '), null, null, 9000);
+    } catch (e) { toast(errText(e), null, null, 8000); }
+  };
+}
+
 // Hidden's list was damaged and came back from a saved copy. Stays up until closed.
 function noteVaultRecovered(r) {
   const v = r.recovered;
@@ -1153,15 +1193,16 @@ async function runImport(keys) {
 
 window.lb.onProgress(p => {
   S.progress = p;
+  if (p?.phase === 'hide') bumpIdle(); // a long import must not be cut short by the 5-minute lock
   const box = $('#progress');
   box.hidden = !p;
   if (p) {
-    const verb = p.phase === 'copy' ? 'Copying from' : 'Importing from';
+    const verb = p.phase === 'copy' ? 'Copying from' : p.phase === 'hide' ? 'Hiding from' : 'Importing from';
     $('#p-text').textContent = `${verb} ${p.label || 'files'} · ${p.done.toLocaleString()} of ${p.total.toLocaleString()}`;
     $('#p-fill').style.width = (p.total ? p.done / p.total * 100 : 0) + '%';
   }
   // The toolbar only changes when an import starts or ends, so only rebuild it then.
-  if (S.view.startsWith('import') && !!p !== wasImporting) renderTools();
+  if ((S.view.startsWith('import') || S.view === 'hidden') && !!p !== wasImporting) renderTools();
   wasImporting = !!p;
 });
 let wasImporting = false;

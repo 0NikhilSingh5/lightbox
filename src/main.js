@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
 const { Readable } = require('stream');
-const { Library, kindOf } = require('./library');
+const { Library, kindOf, walk, PHOTO_EXT, VIDEO_EXT } = require('./library');
 const snapshots = require('./snapshots');
 const updatePrep = require('./updateprep');
 const updateCheck = require('./updatecheck');
@@ -525,6 +525,52 @@ function ipc() {
   ipcMain.handle('vault:hide', async (_, ids) => { await vault.hide(lib, ids, Library.isWebPhoto); return vaultState(); });
   ipcMain.handle('vault:unhide', async (_, ids) => { await vault.unhide(lib, ids); return vaultState(); });
   ipcMain.handle('vault:remove', async (_, ids) => { await vault.remove(lib, ids); return vaultState(); });
+
+  // Import straight into Hidden. The files are encrypted from where they are: no plain copy is
+  // made in the library. What the last import put in Hidden is kept here (not sent from the page),
+  // so "remove the originals" can only ever touch files that went through this import.
+  let hiddenJob = null; // { items: [{ src, id }], where }
+  ipcMain.handle('vault:import', async (_, mode) => {
+    if (busy) throw new Error('An import is already running.');
+    if (!vault.unlocked) throw new Error('Hidden is locked.');
+    hiddenJob = null;
+    const exts = [...PHOTO_EXT, ...VIDEO_EXT].map(e => e.slice(1));
+    const pick = await dialog.showOpenDialog(win, mode === 'folder'
+      ? { title: 'Hide photos from a folder', properties: ['openDirectory'] }
+      : { title: 'Hide photos and videos', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Photos and videos', extensions: exts }] });
+    if (pick.canceled || !pick.filePaths.length) return null;
+    const files = [];
+    for (const p of pick.filePaths) {
+      let st; try { st = await fsp.stat(p); } catch { continue; }
+      if (st.isDirectory()) await walk(p, files); else if (kindOf(p)) files.push(p);
+    }
+    if (!files.length) return { total: 0 };
+    const dirs = new Set(files.map(f => path.dirname(f)));
+    const where = mode === 'folder' ? pick.filePaths[0] : dirs.size === 1 ? [...dirs][0] : null;
+    const label = where ? path.basename(where) || where : `${dirs.size} folders`;
+    busy = new AbortController();
+    try {
+      const r = await vault.importFiles(lib, files, {
+        signal: busy.signal,
+        onProgress: (p) => send('import:progress', { phase: 'hide', label, done: p.done, total: p.total }),
+      });
+      hiddenJob = r.items.length && !r.locked ? { items: r.items, where: where ? label : 'the folders you picked' } : null;
+      try { fs.appendFileSync(path.join(app.getPath('userData'), 'lightbox.log'), `${new Date().toISOString()} Hidden import: ${r.added} added, ${r.inHidden} already hidden, ${r.inLibrary} in the library, ${r.failed} failed${r.cancelled ? ', stopped' : ''}${r.locked ? ', Hidden locked' : ''}
+`); } catch { /* nowhere to write */ }
+      const { items, ...summary } = r;
+      return { ...summary, removable: hiddenJob ? hiddenJob.items.length : 0, where: hiddenJob?.where || label, ...vaultState() };
+    } finally { busy = null; send('import:progress', null); backups.schedule(); }
+  });
+  // Moves the originals of the last Hidden import to the Recycle Bin. A source goes only if its
+  // hidden copy decrypts and matches it byte for byte. Never deleted for good.
+  ipcMain.handle('vault:import-remove', async () => {
+    if (!hiddenJob) return { binned: 0, mismatch: 0, refused: 0, gone: 0 };
+    if (!vault.unlocked) throw new Error('Hidden is locked. Unlock it, then try again.');
+    const job = hiddenJob;
+    hiddenJob = null;
+    return vault.trashVerified(job.items, (f) => shell.trashItem(f));
+  });
+  ipcMain.handle('vault:import-keep', () => { hiddenJob = null; });
   ipcMain.handle('vault:update', async (_, ids, patch) => {
     await vault.updateItems(idList(ids), cleanPatch(patch, ['fav', 'title', 'taken', 'rot']));
     return vaultState();

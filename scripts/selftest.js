@@ -13,6 +13,7 @@
 const { app } = require('electron');
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
@@ -447,6 +448,129 @@ async function run() {
     } finally {
       require('electron').shell.trashItem = realTrash;
     }
+  }
+
+  // 13. Import straight into Hidden. The files are encrypted from where they are. Nothing plain
+  // lands in Originals, the cache or the vault folder. Own small library.
+  {
+    const { Vault } = require(path.join(SRC, 'vault.js'));
+    const { walk } = require(path.join(SRC, 'library.js'));
+    const hroot = path.join(tmp, 'Hidden Import.lightbox');
+    const hl = new Library(hroot); await hl.open();
+    const hsrc = path.join(srcDir, 'to-hide');
+    const first = await makePhotos(hsrc, 70, 74);
+    const nested = await makePhotos(path.join(hsrc, 'sub', 'deeper'), 74, 75);
+    fs.writeFileSync(path.join(hsrc, 'notes.txt'), 'not a photo');
+    const PW = 'import into hidden pw';
+    let v = new Vault(hroot); await v.setup(PW);
+    const bin = [];
+    const stubTrash = async (f) => { bin.push(f); fs.rmSync(f, { force: true }); };
+    const found = []; await walk(hsrc, found);
+    ok(found.length === 5, 'hidden import: a folder is read recursively, photos and videos only (' + found.length + ' found)');
+
+    const r1 = await v.importFiles(hl, found);
+    ok(r1.added === 5 && r1.failed === 0 && v.items.length === 5, 'hidden import: 5 photos are in Hidden (' + r1.added + ' added)');
+    const same = async (rec, src) => (await v.decryptToBuffer(v.fileOf(rec.id))).equals(fs.readFileSync(src));
+    const bySrc = new Map(r1.items.map(x => [x.src, x.id]));
+    let allSame = true;
+    for (const f of found) { const rec = v.items.find(i => i.id === bySrc.get(f)); if (!rec || !await same(rec, f) || rec.name !== path.basename(f) || !rec.taken || !rec.hash || rec.kind !== 'photo') allSame = false; }
+    ok(allSame, 'hidden import: every hidden file decrypts back to the source, byte for byte, with name, date and hash');
+    ok(v.items.every(i => fs.existsSync(v.fileOf(i.id, 'thumbs'))), 'hidden import: each has an encrypted thumbnail');
+
+    // Nothing plain anywhere in the library folder
+    const everyFile = []; const goAll = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) goAll(f); else everyFile.push(f); } };
+    goAll(hroot);
+    const rel = everyFile.map(f => path.relative(hroot, f).split(path.sep).join('/'));
+    ok(!fs.existsSync(path.join(hroot, 'Originals')) || !rel.some(f => f.startsWith('Originals/')), 'hidden import: nothing was written to Originals');
+    ok(!rel.some(f => f.startsWith('.cache/') && /\.(jpe?g|png)$/i.test(f)), 'hidden import: nothing plain in the cache');
+    ok(rel.every(f => f.startsWith('.vault/') || f.startsWith('database/') || f === 'desktop.ini' || f === '.icon.ico' || f.startsWith('.cache/')) && !rel.some(f => f.endsWith('.tmp')), 'hidden import: only encrypted files in the vault folder, no .tmp left ' + rel.filter(f => !(f.startsWith('.vault/') || f.startsWith('database/') || f === 'desktop.ini' || f === '.icon.ico' || f.startsWith('.cache/')) || f.endsWith('.tmp')).join(','));
+    ok(fs.readFileSync(v.fileOf(v.items[0].id, 'thumbs')).subarray(16, 18).compare(Buffer.from([0xff, 0xd8])) !== 0 && (await v.decryptToBuffer(v.fileOf(v.items[0].id, 'thumbs'))).subarray(0, 2).equals(Buffer.from([0xff, 0xd8])), 'hidden import: the thumbnail on disk is encrypted, and decrypts to a JPEG')
+
+    // Duplicates, both ways
+    const r2 = await v.importFiles(hl, found);
+    ok(r2.added === 0 && r2.inHidden === 5 && v.items.length === 5, 'hidden import: files already in Hidden are skipped (5)');
+    const vis = await makePhotos(path.join(srcDir, 'visible'), 80, 82);
+    await hl.importFiles(vis, { move: false, label: 'selftest' });
+    const r3 = await v.importFiles(hl, vis);
+    ok(r3.added === 0 && r3.inLibrary === 2 && hl.db.items.length === 2 && v.items.length === 5, 'hidden import: files already in the library are skipped and counted (2), and stay in the library');
+    // A look-alike (same size, same ends, different middle) is not a duplicate
+    const twinA = path.join(srcDir, 'twin-a.jpg'), twinB = path.join(srcDir, 'twin-b.jpg');
+    const base = fs.readFileSync(found[0]); const alt = Buffer.from(base); alt[Math.floor(base.length / 2)] ^= 0xff;
+    fs.writeFileSync(twinA, base); fs.writeFileSync(twinB, alt);
+    // Generated photos are small, so the quick fingerprint covers the whole file. The full compare is what counts here.
+    ok(await v.sameAsHidden(bySrc.get(found[0]), found[0]) && !await v.sameAsHidden(bySrc.get(found[0]), twinB), 'hidden import: a different file never matches a hidden copy');
+
+    // Remove the originals: only verified ones go to the bin
+    const items = r1.items.slice();
+    // damage the hidden copy of one source: flip one byte in its encrypted file
+    const bad = items[1];
+    const badFile = v.fileOf(bad.id); const bb = fs.readFileSync(badFile); bb[100] ^= 0x55; fs.writeFileSync(badFile, bb);
+    const out = await v.trashVerified(items, stubTrash);
+    ok(out.binned === 4 && out.mismatch === 1 && bin.length === 4 && !bin.includes(bad.src) && fs.existsSync(bad.src), 'hidden import: the source with a damaged hidden copy is kept, the other 4 go to the bin');
+    ok(items.filter(x => x !== bad).every(x => !fs.existsSync(x.src)), 'hidden import: and the 4 verified sources are gone (to the stubbed bin)');
+    // The bin refusing a file
+    const solo = await makePhotos(path.join(srcDir, 'refuse'), 90, 91);
+    const rr = await v.importFiles(hl, solo);
+    const out2 = await v.trashVerified(rr.items, async () => { throw new Error('refused'); });
+    ok(out2.refused === 1 && out2.binned === 0 && fs.existsSync(solo[0]), 'hidden import: if the Recycle Bin refuses a file, it stays');
+
+    // Stop partway: after the first file; before any; during a big one. Never a half file, and the list matches the files.
+    const consistent = () => {
+      const files = fs.readdirSync(path.join(hroot, '.vault', 'files'));
+      const thumbs = fs.readdirSync(path.join(hroot, '.vault', 'thumbs'));
+      const prev = fs.existsSync(path.join(hroot, '.vault', 'previews')) ? fs.readdirSync(path.join(hroot, '.vault', 'previews')) : [];
+      const ids = new Set(v.items.map(i => i.id));
+      return ![...files, ...thumbs, ...prev].some(f => f.endsWith('.tmp')) && files.every(f => ids.has(f)) && [...ids].every(i => files.includes(i)) && thumbs.every(f => ids.has(f));
+    };
+    const more = await makePhotos(path.join(srcDir, 'more'), 100, 104);
+    const before = v.items.length;
+    const ac1 = new AbortController();
+    const c1 = await v.importFiles(hl, more, { signal: ac1.signal, onProgress: (p) => { if (p.done >= 1) ac1.abort(); } });
+    ok(c1.cancelled && c1.added === 1 && v.items.length === before + 1 && consistent(), 'hidden import: Cancel stops after the file in progress, with no partial file');
+    const ac2 = new AbortController(); ac2.abort();
+    const c2 = await v.importFiles(hl, more, { signal: ac2.signal });
+    ok(c2.cancelled && c2.added === 0 && v.items.length === before + 1, 'hidden import: Cancel before the start adds nothing');
+    const big = path.join(srcDir, 'big-video.mp4'); fs.writeFileSync(big, crypto.randomBytes(40 * 1024 * 1024));
+    const ac3 = new AbortController();
+    const pending = v.importFiles(hl, [big], { signal: ac3.signal });
+    setTimeout(() => ac3.abort(), 25);
+    const c3 = await pending;
+    ok(consistent() && (c3.cancelled ? v.items.length === before + 1 : v.items.length === before + 2), 'hidden import: Cancel in the middle of a big file leaves no partial file (' + (c3.cancelled ? 'stopped' : 'it had already finished') + ')');
+
+    // Hidden locks partway: the current file is finished and saved, then it stops
+    const lockSet = await makePhotos(path.join(srcDir, 'lockme'), 110, 114);
+    const n0 = v.items.length;
+    const l1 = await v.importFiles(hl, lockSet, { onProgress: (p) => { if (p.done === 1) v.lock(); } });
+    ok(l1.locked && l1.added === 1 && !v.unlocked, 'hidden import: locking stops the import after the current file (' + l1.added + ' made it in)');
+    v = new Vault(hroot);
+    ok(await v.unlock(PW) === true && v.items.length === n0 + 1 && v.items.some(i => i.name === path.basename(lockSet[0])) && consistent(), 'hidden import: that file is in the saved list after unlocking again');
+
+    // A leftover .tmp from a crash is cleaned at the next unlock
+    fs.writeFileSync(path.join(hroot, '.vault', 'files', 'deadbeef.tmp'), 'half a file');
+    fs.writeFileSync(path.join(hroot, '.vault', 'thumbs', 'deadbeef.tmp'), 'half a thumb');
+    v.lock(); v = new Vault(hroot);
+    ok(await v.unlock(PW) === true && !fs.existsSync(path.join(hroot, '.vault', 'files', 'deadbeef.tmp')) && !fs.existsSync(path.join(hroot, '.vault', 'thumbs', 'deadbeef.tmp')), 'hidden import: a leftover .tmp file is removed at the next unlock');
+
+    // A RAW + JPEG folder shows as pairs in Hidden too
+    const pairDir = path.join(srcDir, 'hidden-pairs'); fs.mkdirSync(pairDir, { recursive: true });
+    const [pj] = await makePhotos(path.join(pairDir, '_g'), 120, 121);
+    const pwhen = new Date(2024, 120 % 12, 1 + (120 % 27), 10, 120 % 60, 0);
+    fs.renameSync(pj, path.join(pairDir, 'HP_1.JPG')); fs.utimesSync(path.join(pairDir, 'HP_1.JPG'), pwhen, pwhen);
+    fs.writeFileSync(path.join(pairDir, 'HP_1.CR2'), Buffer.from('fake raw for hidden ' + 'q'.repeat(3000))); fs.utimesSync(path.join(pairDir, 'HP_1.CR2'), pwhen, pwhen);
+    const [pl] = await makePhotos(path.join(pairDir, '_h'), 121, 122);
+    fs.renameSync(pl, path.join(pairDir, 'LONE.JPG'));
+    const hp = await v.importFiles(hl, [path.join(pairDir, 'HP_1.JPG'), path.join(pairDir, 'HP_1.CR2'), path.join(pairDir, 'LONE.JPG')]);
+    const hj = v.items.find(i => i.name === 'HP_1.JPG'), hr = v.items.find(i => i.name === 'HP_1.CR2');
+    ok(hp.added === 3 && hj && hr && hj.raw === hr.id && hr.rawOf === hj.id && !v.items.find(i => i.name === 'LONE.JPG').raw, 'hidden import: a RAW + JPEG pair is grouped in Hidden, a lone JPEG is not');
+    const vsaved = new Vault(hroot); await vsaved.unlock(PW);
+    ok(vsaved.items.find(i => i.name === 'HP_1.JPG')?.raw === hr.id, 'hidden import: and the pairing was saved in the list');
+
+    // Unhide an imported photo: it goes into the library like any other
+    const pick = v.items.find(i => i.name === path.basename(found[2]));
+    await v.unhide(hl, [pick.id]);
+    const back = hl.byId.get(pick.id);
+    ok(back && fs.existsSync(hl.originalPath(back)) && await quickHash(hl.originalPath(back), fs.statSync(hl.originalPath(back)).size) === back.hash, 'hidden import: unhide puts an imported photo into the library, intact')
+    ok(back && back.hash && !v.items.some(i => i.id === pick.id), 'hidden import: and it leaves Hidden');
   }
 
   nothingLost('at the end');
