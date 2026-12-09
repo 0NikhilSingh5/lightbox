@@ -151,8 +151,10 @@ async function run() {
   const sync = updatePrep.copyForUpdateSync(lib, '0.0.0-selftest');
   ok(sync && snapshots.inspect(sync.file).items === 20, 'before a quit that installs an update: the same copy, in one go');
   let busyError = null;
-  try { await updatePrep.prepareForUpdate({ lib, version: '0.0.0-selftest', isBusy: () => 'importing', timeoutMs: 120, pollMs: 20 }); } catch (e) { busyError = e; }
+  const said = [];
+  try { await updatePrep.prepareForUpdate({ lib, version: '0.0.0-selftest', isBusy: () => 'importing', say: (m) => said.push(m), timeoutMs: 120, pollMs: 20 }); } catch (e) { busyError = e; }
   ok(busyError && /still importing/.test(busyError.message), 'an update waits for an import, and refuses rather than stopping it');
+  ok(said.length === 1 && /Finishing the import first/.test(said[0]), 'while it waits, it says why, once (the update sheet shows that line)');
 
   // 8. After an update: the index came up short, the photos are on disk: go back to the copy.
   const full = JSON.parse(fs.readFileSync(indexFile(), 'utf8'));

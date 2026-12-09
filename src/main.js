@@ -442,6 +442,7 @@ updates.beforeInstall = async () => {
       lib,
       version: app.getVersion(),
       isBusy: () => (busy || lib.importing) ? 'importing' : (backups?.job || backups?.queue?.length) ? 'backing up' : null,
+      say: (msg) => updates.setState({ waiting: msg }), // the update sheet shows why it's holding on
     });
     rememberForUpdate();
     preparedFor = updates.ready;
@@ -451,6 +452,8 @@ updates.beforeInstall = async () => {
     logError('before update', e);
     if (/^Lightbox /.test(e.message)) throw e;
     throw new Error('Lightbox couldn’t save a copy of your library first, so it didn’t update. Your photos are fine. Check the drive has free space.');
+  } finally {
+    if (updates.state.waiting) updates.setState({ waiting: null });
   }
 };
 
