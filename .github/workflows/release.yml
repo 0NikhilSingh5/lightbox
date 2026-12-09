@@ -39,8 +39,14 @@ jobs:
       - run: npm run selftest
       # Make the release up front, as a draft. Left to electron-builder, its parallel uploads
       # can each create one, and the files end up split across two releases. A re-run reuses the
-      # draft. GitHub writes the notes from the merged pull requests, under how to install.
-      - run: gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --title "Lightbox ${TAG#v}" --generate-notes --notes "$INSTALL"
+      # draft. The notes are this version's part of CHANGELOG.md (what the app's update window
+      # shows), then how to install, then GitHub's list of merged pull requests. No changelog
+      # entry, no release.
+      - run: |
+          awk -v v="## ${TAG#v}" '{sub(/\r$/,"")} $0==v{f=1;next} /^## /{if(f)exit} f' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md has no '## ${TAG#v}' section"; exit 1; }
+          { echo; echo "$INSTALL"; } >> notes.md
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --title "Lightbox ${TAG#v}" --generate-notes --notes-file notes.md
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INSTALL: |

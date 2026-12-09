@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6
+
+- Import straight into Hidden. Pick photos or a whole folder from your PC and they go in locked, without ever showing in your library. Afterwards you can send the originals to the Recycle Bin. Each one is only removed once its hidden copy has been checked byte for byte.
+- RAW + JPEG pairs now show as one photo with a RAW + JPEG badge. Open it and switch to the RAW any time. Deleting, hiding and exporting take both files. Pairs already in your library are grouped the next time it opens. No file is moved or changed. They pair inside Hidden too.
+
 ## 0.1.5
 
 - A photo only counts as a duplicate when every byte matches the one in your library. Before, a look-alike could be skipped, or binned with Keep one copy.
