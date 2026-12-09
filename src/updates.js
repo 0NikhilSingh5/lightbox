@@ -34,7 +34,7 @@ class Updates extends EventEmitter {
   constructor() {
     super();
     this.ready = null; // version waiting to install
-    this.state = { status: 'idle', version: null, percent: 0, notes: '', error: null };
+    this.state = { status: 'idle', version: null, percent: 0, notes: '', error: null, waiting: null }; // waiting: why Restart Now is holding on (an import, a backup)
     this.beforeInstall = null; // set from main.js: saves and checks the library first, and may throw
     this.lastCheck = 0;
     this.live = new Set(); // Electron drops click handlers on notifications that get garbage collected

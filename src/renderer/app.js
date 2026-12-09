@@ -1764,9 +1764,16 @@ function updateSheet(back) {
     <div class="upd-notes">${esc(u.notes || 'No notes for this one.')}</div>
     <p>Your library is saved and checked before the update, and checked again after.</p>
     <div class="upd-err" ${u.error ? '' : 'hidden'}>${esc(u.error || '')}</div>
-    <div class="row"><button class="btn" data-cancel>Later</button><button class="btn primary" data-ok>Restart Now</button></div>`);
-  const later = $('[data-cancel]', m), go = $('[data-ok]', m), err = $('.upd-err', m);
-  const leave = () => { closeModal(); back?.(); };
+    <div class="row"><button class="btn" data-cancel>Later</button><button class="btn primary" data-ok>Restart Now</button></div>
+    <div class="upd-wait" ${u.waiting ? '' : 'hidden'}>${esc(u.waiting || '')}</div>`);
+  const later = $('[data-cancel]', m), go = $('[data-ok]', m), err = $('.upd-err', m), wait = $('.upd-wait', m);
+  // Why it's holding on (an import or backup still running), live while the sheet is open.
+  const off = window.lb.onUpdateState(s => {
+    if (!go.isConnected) return off();
+    wait.textContent = s.waiting || '';
+    wait.hidden = !s.waiting;
+  });
+  const leave = () => { off(); closeModal(); back?.(); };
   later.onclick = leave;
   go.onclick = async () => {
     go.disabled = later.disabled = true;
