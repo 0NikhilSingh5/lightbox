@@ -4,6 +4,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const { Readable } = require('stream');
 const { Library, kindOf } = require('./library');
+const snapshots = require('./snapshots');
 const { Vault } = require('./vault');
 const { DeviceWatcher, listPhone, copyFromPhone } = require('./devices');
 const { Smart } = require('./smart');
@@ -113,6 +114,8 @@ async function openLibrary(root) {
   lib.on('removed', ids => send('lib:removed', ids));
   lib.on('albums', albums => send('lib:albums', albums));
   lib.on('progress', p => send('import:progress', p));
+  // A copy of the index once a day, after everything else has started. It never holds anything up.
+  snapshots.maybeDaily(lib);
 }
 
 // ---- lb:// protocol: the app's own pages, thumbnails, and the originals (with seeking for video)
