@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Bursts show as one photo with a Burst badge and the number of shots. Open it to see every shot in a strip and pick the cover. Deleting, hiding and exporting take the whole burst. Photos are only grouped when they carry a real burst sign: BURST in a phone's file name, a Samsung numbered series, or an iPhone's burst id. Bursts already in your library are grouped the next time it opens. No file is moved or changed. They group inside Hidden too.
+
 ## 0.1.6
 
 - Import straight into Hidden. Pick photos or a whole folder from your PC and they go in locked, without ever showing in your library. Afterwards you can send the originals to the Recycle Bin. Each one is only removed once its hidden copy has been checked byte for byte.

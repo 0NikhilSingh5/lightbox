@@ -524,6 +524,8 @@ function ipc() {
   ipcMain.handle('vault:password', (_, oldPw, newPw) => vault.changePassword(oldPw, newPw, p => send('vault:progress', p)));
   ipcMain.handle('vault:hide', async (_, ids) => { await vault.hide(lib, ids, Library.isWebPhoto); return vaultState(); });
   ipcMain.handle('vault:unhide', async (_, ids) => { await vault.unhide(lib, ids); return vaultState(); });
+  ipcMain.handle('burst:cover', (_, id) => { if (typeof id === 'string') lib.setBurstCover(id); });
+  ipcMain.handle('vault:burst-cover', async (_, id) => { if (typeof id === 'string') await vault.setBurstCover(id); return vaultState(); });
   ipcMain.handle('vault:remove', async (_, ids) => { await vault.remove(lib, ids); return vaultState(); });
 
   // Import straight into Hidden. The files are encrypted from where they are: no plain copy is
@@ -596,9 +598,9 @@ function ipc() {
     const r = await dialog.showOpenDialog(win, { title: 'Export originals to', properties: ['openDirectory', 'createDirectory'] });
     if (r.canceled) return 0;
     let n = 0, failed = 0;
-    // A RAW + JPEG pair exports both files. A Live Photo exports the still, as before.
+    // A RAW + JPEG pair exports both files, a burst all its photos. A Live Photo exports the still, as before.
     const want = [];
-    for (const id of idList(ids)) { want.push(id); const r = lib.byId.get(id)?.raw; if (r) want.push(r); }
+    for (const id of idList(ids)) { const it = lib.byId.get(id); want.push(id); if (it?.raw) want.push(it.raw); if (it?.burst) want.push(...it.burst); }
     for (const id of want) {
       const it = lib.byId.get(id);
       if (!it) continue;

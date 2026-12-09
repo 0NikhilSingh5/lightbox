@@ -264,6 +264,14 @@ svg.i { width: 18px; height: 18px; flex: none; display: block; }
 .v-bar .icon-btn:hover { background: rgba(255, 255, 255, .12); color: #fff; }
 .v-bar .icon-btn.on { color: var(--accent); }
 .v-bar .pill-btn { height: 24px; padding: 0 9px; margin-right: 4px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, .28); background: rgba(255, 255, 255, .08); color: #e6e6ea; font: 600 11px var(--display); cursor: pointer; -webkit-app-region: no-drag; }
+#v-burst { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 3; display: flex; gap: 6px; max-width: calc(100vw - 120px); overflow-x: auto; padding: 6px; border-radius: 12px; background: rgba(20, 20, 22, .72); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); transition: opacity .25s; }
+#v-burst[hidden] { display: none; }
+#v-burst button { position: relative; flex: none; width: 64px; height: 48px; padding: 0; border: 2px solid transparent; border-radius: 7px; overflow: hidden; background: #222; cursor: pointer; opacity: .75; }
+#v-burst button:hover { opacity: 1; }
+#v-burst button.on { border-color: var(--accent); opacity: 1; }
+#v-burst img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#v-burst i { position: absolute; left: 0; right: 0; bottom: 0; font: 600 9px var(--display); font-style: normal; text-align: center; color: #fff; background: rgba(0, 0, 0, .55); padding: 1px 0; }
+#viewer.idle #v-burst { opacity: 0 !important; }
 .v-bar .pill-btn:hover { background: rgba(255, 255, 255, .16); }
 .v-bar .pill-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .v-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }

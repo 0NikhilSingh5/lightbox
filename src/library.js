@@ -32,7 +32,7 @@ const kindOf = (file) => {
   const ext = path.extname(file).toLowerCase();
   return PHOTO_EXT.has(ext) ? 'photo' : VIDEO_EXT.has(ext) ? 'video' : null;
 };
-const { partsOf } = require('./groups');
+const { partsOf, makeCover } = require('./groups');
 const RAW_EXT = new Set(['.dng', '.cr2', '.cr3', '.nef', '.arw', '.orf', '.rw2', '.raf', '.srw', '.pef']);
 const RAW_COVER = new Set(['.jpg', '.jpeg', '.heic', '.heif']);
 const newId = () => crypto.randomBytes(8).toString('hex');
@@ -103,6 +103,30 @@ function dateFromName(name) {
   return d.getTime() <= Date.now() + 86400000 ? d.getTime() : null;
 }
 
+// iPhones write a burst's id into the Apple MakerNote (tag 0x000B, a UUID shared by every photo
+// in the burst). exifr hands the MakerNote back as raw bytes, so this reads that one tag. Anything
+// unexpected gives null: a burst is only ever grouped on a real id.
+function appleBurstId(note) {
+  try {
+    if (!note || note.length < 20) return null;
+    const b = Buffer.from(note);
+    if (b.toString('latin1', 0, 9) !== 'Apple iOS') return null;
+    const le = b.toString('latin1', 12, 14) === 'II';
+    const u16 = (o) => le ? b.readUInt16LE(o) : b.readUInt16BE(o);
+    const u32 = (o) => le ? b.readUInt32LE(o) : b.readUInt32BE(o);
+    const n = u16(14);
+    for (let k = 0; k < Math.min(n, 200); k++) {
+      const e = 16 + k * 12;
+      if (u16(e) !== 0x000B || u16(e + 2) !== 2) continue;
+      const len = u32(e + 4), off = u32(e + 8);
+      const str = len <= 4 ? b.toString('latin1', e + 8, e + 8 + len) : b.toString('latin1', off, off + len);
+      const id = str.replace(/\0+$/, '');
+      return /^[0-9A-Fa-f-]{32,40}$/.test(id) ? id.toUpperCase() : null;
+    }
+  } catch { /* not a note we understand */ }
+  return null;
+}
+
 async function readMeta(file, kind, stat) {
   const meta = { taken: dateFromName(path.basename(file)) ?? stat.mtimeMs };
   if (kind === 'video') {
@@ -112,7 +136,7 @@ async function readMeta(file, kind, stat) {
     return meta;
   }
   try {
-    const x = await exifr.parse(file, { tiff: true, exif: true, gps: true, xmp: false, icc: false, iptc: false, ifd1: false, mergeOutput: true });
+    const x = await exifr.parse(file, { tiff: true, exif: true, gps: true, xmp: false, icc: false, iptc: false, ifd1: false, makerNote: true, mergeOutput: true });
     if (!x) return meta;
     const d = x.DateTimeOriginal || x.CreateDate || x.ModifyDate;
     if (d instanceof Date && !isNaN(d)) meta.taken = d.getTime();
@@ -131,6 +155,8 @@ async function readMeta(file, kind, stat) {
     if (x.FocalLength) cam.focal = x.FocalLength;
     if (Object.keys(cam).length) meta.camera = cam;
     if (typeof x.latitude === 'number' && typeof x.longitude === 'number') meta.gps = [x.latitude, x.longitude];
+    const burst = appleBurstId(x.MakerNote);
+    if (burst) meta.burstId = burst;
   } catch { /* no EXIF: keep the file date */ }
   return meta;
 }
@@ -190,7 +216,7 @@ function makeItem({ root, dest, name, kind, st, meta, hash, added = Date.now() }
     ar: meta.w && meta.h ? +(meta.w / meta.h).toFixed(4) : (kind === 'video' ? 1.7778 : 1.3333),
     hash,
   };
-  for (const k of ['w', 'h', 'duration', 'camera', 'gps']) if (meta[k] !== undefined) item[k] = meta[k];
+  for (const k of ['w', 'h', 'duration', 'camera', 'gps', 'burstId']) if (meta[k] !== undefined) item[k] = meta[k];
   if (kind === 'photo' && /^screen ?shot|^screenshot|^capture/i.test(name) && !meta.camera) item.screenshot = true;
   return item;
 }
@@ -242,7 +268,7 @@ class Library extends EventEmitter {
     if (db.dropped) { await this.reconcile(); this.reindexed = true; }
     this.buildMaps();
     // Libraries from before RAW + JPEG pairs get their pairs grouped here. Only index fields change.
-    if (this.pairRawJpeg().length) this.reindexed = true;
+    if (this.pairStacks().length) this.reindexed = true;
     if (this.restored) this.restored.missing = (await this.checkOriginals()).length;
     if (!fs.existsSync(this.dbFile) || this.damaged || this.restored || this.rebuilt || this.reindexed) await this.flush();
     if (fresh || !fs.existsSync(path.join(this.root, 'desktop.ini'))) await this.packageFolder().catch(() => {});
@@ -296,7 +322,7 @@ class Library extends EventEmitter {
     const items = await this.itemsFromFiles(files);
     this.skipped = files.length - items.length;
     db = { version: 1, items, albums: [] };
-    if (items.length) { this.pairLivePhotos(items); this.pairRawJpeg(items); this.rebuilt = items.length; }
+    if (items.length) { this.pairLivePhotos(items); this.pairStacks(items); this.rebuilt = items.length; }
     return db;
   }
 
@@ -317,7 +343,7 @@ class Library extends EventEmitter {
     this.skipped = (this.skipped || 0) + extra.length - items.length;
     this.db.items.push(...items);
     this.pairLivePhotos(items);
-    this.pairRawJpeg();
+    this.pairStacks();
     return items.length;
   }
 
@@ -367,7 +393,7 @@ class Library extends EventEmitter {
     }
     out.added = out.items.length;
     if (out.added) {
-      const hidden = this.pairLivePhotos(out.items).concat(this.pairRawJpeg());
+      const hidden = this.pairLivePhotos(out.items).concat(this.pairStacks());
       await this.flush();
       this.emit('added', out.items);
       if (hidden.length) this.emit('changed', hidden);
@@ -635,7 +661,7 @@ class Library extends EventEmitter {
         job.done++;
         flushBatch(false);
       }
-      const hidden = this.pairLivePhotos(added).concat(this.pairRawJpeg());
+      const hidden = this.pairLivePhotos(added).concat(this.pairStacks());
       flushBatch(true);
       if (hidden.length) this.emit('changed', hidden);
       this.save();
@@ -764,6 +790,81 @@ class Library extends EventEmitter {
     return changed;
   }
 
+  // Everything that stands several files in for one item: RAW + JPEG pairs first, then bursts.
+  pairStacks(items = this.db.items) {
+    return this.pairRawJpeg(items).concat(this.pairBursts(items));
+  }
+
+  // A burst shows as one item: the cover is shown and lists the other photos (`burst`: their ids),
+  // each of which points back (`burstOf`). Grouped only on a real burst signal, never because
+  // photos were taken close together:
+  //   - Pixel and other Android names with BURST: ..._BURST20190830175200234(_COVER).jpg (one id
+  //     for the whole burst) or IMG_20200101_120000_BURST001.jpg, ..._BURST002.jpg (same name before
+  //     _BURST). Two or more.
+  //   - Samsung's series 20190830_175200_001.jpg, _002, ... Three or more, same folder, same
+  //     second-stamped base, taken within 10 s.
+  //   - An iPhone's burst id in the file's EXIF (`burstId`). Two or more.
+  // Photos already in a Live Photo or a RAW + JPEG pair are left out. No file is touched.
+  // Returns the items it changed.
+  pairBursts(items = this.db.items) {
+    const byId = new Map(items.map(i => [i.id, i]));
+    const changed = [];
+    // Both ends of a link must agree, or the photo would stay hidden for nothing.
+    for (const i of items) {
+      if (Array.isArray(i.burst)) {
+        const keep = i.burst.filter(id => byId.get(id)?.burstOf === i.id);
+        if (keep.length !== i.burst.length) { if (keep.length) i.burst = keep; else delete i.burst; changed.push(i); }
+      } else if (i.burst) { delete i.burst; changed.push(i); }
+      if (i.burstOf && !byId.get(i.burstOf)?.burst?.includes(i.id)) { delete i.burstOf; changed.push(i); }
+    }
+    const groups = new Map();
+    const add = (key, i, extra) => { let g = groups.get(key); if (!g) groups.set(key, g = { min: 2, spread: 60000, list: [] }); g.list.push({ i, ...extra }); return g; };
+    for (const i of items) {
+      if (i.kind !== 'photo' || i.deleted || !i.name || i.burst || i.burstOf || i.raw || i.rawOf || i.live || i.liveOf) continue;
+      const dir = path.posix.dirname(i.file).toLowerCase();
+      let m;
+      if ((m = /^(.*?)_?BURST(\d+)(_COVER)?\.[^.]+$/i.exec(i.name))) {
+        // A long number is the burst's own id (shared by every frame). A short one counts frames.
+        if (m[2].length >= 10) add(`${dir}|id|${m[2]}`, i, { seq: 0, cover: !!m[3] });
+        else if (m[1].length >= 3) add(`${dir}|pre|${m[1].toLowerCase()}`, i, { seq: +m[2], cover: !!m[3] });
+      } else if ((m = /^(\d{8}_\d{6})_(\d{3})\.(?:jpe?g|heic|heif)$/i.exec(i.name))) {
+        const g = add(`${dir}|sam|${m[1]}`, i, { seq: +m[2], cover: false });
+        g.min = 3; g.spread = 10000;
+      }
+      if (i.burstId) add(`apple|${i.burstId}`, i, { seq: 0, cover: false });
+    }
+    // One photo can match two signals: the first group to take it wins.
+    for (const g of groups.values()) {
+      const list = g.list.filter(x => !x.i.burstOf && !x.i.burst);
+      if (list.length < g.min || new Set(list.map(x => x.i.id)).size !== list.length) continue;
+      const times = list.map(x => +new Date(x.i.taken));
+      if (times.some(t => !Number.isFinite(t)) || Math.max(...times) - Math.min(...times) > g.spread) continue;
+      list.sort((a, b) => (b.cover - a.cover) || (a.seq - b.seq) || (a.i.taken - b.i.taken) || (a.i.name < b.i.name ? -1 : 1));
+      const [cover, ...rest] = list.map(x => x.i);
+      cover.burst = rest.map(r => r.id);
+      for (const r of rest) r.burstOf = cover.id;
+      changed.push(cover, ...rest);
+    }
+    return changed;
+  }
+
+  // Makes a burst member the cover. Likes, title and the albums the old cover was in move over.
+  setBurstCover(id) {
+    const m = this.byId.get(id);
+    const oldId = m?.burstOf;
+    const changed = makeCover((x) => this.byId.get(x), id);
+    if (!changed.length) return [];
+    for (const a of this.db.albums) {
+      if (!a.items.includes(oldId)) continue;
+      a.items = a.items.filter(x => x !== oldId);
+      if (!a.items.includes(id)) a.items.push(id);
+    }
+    this.save();
+    this.emit('changed', changed);
+    this.emit('albums', this.db.albums);
+    return changed;
+  }
+
   // Forget a fingerprint, unless a photo that stays still has it (two different photos can share one).
   releaseHash(hash, going) {
     if (!this.db.items.some(i => i.hash === hash && !going.has(i.id))) this.hashes.delete(hash);
@@ -865,6 +966,8 @@ class Library extends EventEmitter {
     for (const i of this.db.items) {
       if (i.raw && all.has(i.raw)) delete i.raw;
       if (i.rawOf && all.has(i.rawOf)) delete i.rawOf;
+      if (i.burst) { i.burst = i.burst.filter(x => !all.has(x)); if (!i.burst.length) delete i.burst; }
+      if (i.burstOf && all.has(i.burstOf)) delete i.burstOf;
     }
     for (const a of this.db.albums) a.items = a.items.filter(id => !all.has(id));
     this.save();
@@ -912,4 +1015,4 @@ class Library extends EventEmitter {
   }
 }
 
-module.exports = { Library, kindOf, quickHash, sameFile, readMeta, makeItem, walk, isWebPhoto: (it) => WEB_PHOTO.has(it.ext), PHOTO_EXT, VIDEO_EXT };
+module.exports = { Library, kindOf, quickHash, sameFile, readMeta, makeItem, walk, appleBurstId, isWebPhoto: (it) => WEB_PHOTO.has(it.ext), PHOTO_EXT, VIDEO_EXT };

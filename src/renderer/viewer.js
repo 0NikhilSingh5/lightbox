@@ -30,6 +30,13 @@ export class Viewer {
     live.onmouseleave = () => this.playLive(false);
     live.onclick = () => this.playLive(true);
     $('#v-raw').onclick = () => { this.showRaw = !this.showRaw; this.redraw(); };
+    $('#v-cover').onclick = () => { if (this.sub) this.o.makeCover(this.sub); };
+    $('#v-burst').onclick = (e) => {
+      const b = e.target.closest('[data-id]');
+      if (!b) return;
+      this.sub = b.dataset.id === this.item?.id ? null : b.dataset.id;
+      this.redraw();
+    };
 
     this.stage.addEventListener('wheel', e => this.wheel(e), { passive: false });
     this.stage.addEventListener('dblclick', e => this.dbl(e));
@@ -46,7 +53,8 @@ export class Viewer {
 
   area() {
     const panel = this.el.classList.contains('panel-open') ? 300 : 0;
-    return { x: 0, y: 52, w: innerWidth - panel, h: innerHeight - 52 - 8 };
+    // A burst keeps its strip of photos along the bottom.
+    return { x: 0, y: 52, w: innerWidth - panel, h: innerHeight - 52 - 8 - (this.item?.burst ? 84 : 0) };
   }
   aspect(it) {
     const ar = it.ar || 1.5;
@@ -69,6 +77,7 @@ export class Viewer {
     this.list = list;
     this.i = i;
     this.showRaw = false;
+    this.sub = null;
     this.isOpen = true;
     this.el.hidden = false;
     this.el.classList.remove('idle');
@@ -166,7 +175,7 @@ export class Viewer {
       return;
     }
     const raw = this.showRaw && it.raw;
-    const url = raw ? this.o.rawUrl(it) : this.o.fullUrl(it);
+    const url = raw ? this.o.rawUrl(it) : this.o.fullUrl(this.shown(it));
     const img = new Image();
     img.className = 'full';
     img.draggable = false;
@@ -188,6 +197,21 @@ export class Viewer {
       v.onended = () => v.classList.remove('on');
       inner.appendChild(v);
     }
+  }
+
+  // The burst photo being looked at: the cover, or the one picked in the strip.
+  shown(it) {
+    return this.sub ? (this.o.burstItems(it).find(x => x.id === this.sub) || it) : it;
+  }
+
+  // The strip of a burst's photos, and Make cover.
+  burstStrip(it) {
+    const el = $('#v-burst');
+    const all = it.burst ? [it, ...this.o.burstItems(it)].sort((a, b) => a.taken - b.taken || (a.name < b.name ? -1 : 1)) : [];
+    el.hidden = !all.length;
+    const cur = this.sub || it.id;
+    el.innerHTML = all.map(x => `<button class="${x.id === cur ? 'on' : ''}" data-id="${x.id}" title="${x.id === it.id ? 'Cover' : ''}"><img src="${this.o.thumbUrl(x)}" draggable="false">${x.id === it.id ? '<i>Cover</i>' : ''}</button>`).join('');
+    $('#v-cover').hidden = !(this.sub && this.sub !== it.id);
   }
 
   // Windows had no preview for the RAW half. Say so, and the pill goes back to the JPEG.
@@ -241,6 +265,7 @@ export class Viewer {
     old?.querySelector('video')?.pause();
     this.i = n;
     this.showRaw = false; // a RAW + JPEG pair always opens on the JPEG
+    this.sub = null;      // and a burst on its cover
     this.z = { s: 1, x: 0, y: 0 };
     const it = this.item;
     const box = this.makeBox(it);
@@ -292,6 +317,7 @@ export class Viewer {
     fav.classList.toggle('on', !!it.fav);
     fav.hidden = !!it.deleted;
     $('#v-live').hidden = !it.live;
+    this.burstStrip(it);
     const rp = $('#v-raw');
     rp.hidden = !it.raw;
     rp.classList.toggle('on', !!this.showRaw);

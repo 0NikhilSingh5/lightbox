@@ -573,6 +573,117 @@ async function run() {
     ok(back && back.hash && !v.items.some(i => i.id === pick.id), 'hidden import: and it leaves Hidden');
   }
 
+  // 14. Bursts. One item for a burst, grouped only on a real signal (names with BURST, Samsung's
+  // numbered series, an iPhone's burst id). Photos taken close together are NOT grouped.
+  // Only index fields change. Own small library.
+  {
+    const { Vault } = require(path.join(SRC, 'vault.js'));
+    const { appleBurstId } = require(path.join(SRC, 'library.js'));
+    const broot = path.join(tmp, 'Bursts Library.lightbox');
+    const bsrc = path.join(srcDir, 'bursts');
+    fs.mkdirSync(bsrc, { recursive: true });
+    let n = 0;
+    // A photo with a given name, all taken at the same minute (a few seconds apart), so only the name can group them.
+    const mk = async (name, sec = 0, minute = 30, day = 5) => {
+      n++;
+      await sharp({ create: { width: 200, height: 120, channels: 3, background: { r: (n * 41) % 255, g: (n * 87) % 255, b: (n * 23) % 255 } } })
+        .composite([{ input: Buffer.from(`<svg width="200" height="120"><circle cx="${20 + n * 6}" cy="60" r="${10 + n}" fill="white"/></svg>`) }])
+        .withExif({ IFD2: { DateTimeOriginal: `2024:09:${String(day).padStart(2, '0')} 14:${String(minute).padStart(2, '0')}:${String(sec).padStart(2, '0')}` } })
+        .jpeg({ quality: 85 }).toFile(path.join(bsrc, name));
+    };
+    await mk('00000IMG_00000_BURST20190830175200234.jpg', 0);
+    await mk('00001IMG_00001_BURST20190830175200234_COVER.jpg', 1);
+    await mk('00002IMG_00002_BURST20190830175200234.jpg', 2);
+    await mk('IMG_20200101_120000_BURST001.jpg', 0, 31); await mk('IMG_20200101_120000_BURST002.jpg', 1, 31);
+    await mk('20190830_175200_001.jpg', 0, 32); await mk('20190830_175200_002.jpg', 1, 32); await mk('20190830_175200_003.jpg', 2, 32);
+    await mk('20190901_100000_001.jpg', 0, 33); await mk('20190901_100000_002.jpg', 1, 33);   // only two: not a Samsung burst
+    for (let i = 1; i <= 4; i++) await mk(`DSC_000${i}.jpg`, i, 34);                           // close together, no signal
+    await mk('LONE_BURST001.jpg', 0, 35);                                                      // one frame only
+    const files = fs.readdirSync(bsrc).map(f => path.join(bsrc, f));
+    const bl = new Library(broot); await bl.open();
+    await bl.importFiles(files, { move: false, label: 'selftest' });
+    const by = (nm) => bl.db.items.find(i => i.name === nm);
+    const total = files.length;
+    ok(bl.db.items.length === total, 'bursts: ' + total + ' files imported');
+    const pix = by('00001IMG_00001_BURST20190830175200234_COVER.jpg');
+    ok(pix.burst?.length === 2 && by('00000IMG_00000_BURST20190830175200234.jpg').burstOf === pix.id && by('00002IMG_00002_BURST20190830175200234.jpg').burstOf === pix.id, 'bursts: Pixel names with one burst id are grouped, the _COVER photo is the cover');
+    const seq = by('IMG_20200101_120000_BURST001.jpg');
+    ok(seq.burst?.length === 1 && by('IMG_20200101_120000_BURST002.jpg').burstOf === seq.id, 'bursts: BURST001 / BURST002 with the same name before them are grouped');
+    const sam = by('20190830_175200_001.jpg');
+    ok(sam.burst?.length === 2 && by('20190830_175200_003.jpg').burstOf === sam.id, 'bursts: Samsung 001, 002, 003 are grouped');
+    ok(!by('20190901_100000_001.jpg').burst && !by('20190901_100000_002.jpg').burstOf, 'bursts: only two of a Samsung-style series: not grouped');
+    ok([1, 2, 3, 4].every(i => !by(`DSC_000${i}.jpg`).burst && !by(`DSC_000${i}.jpg`).burstOf), 'bursts: photos taken seconds apart with no burst signal are NOT grouped');
+    ok(!by('LONE_BURST001.jpg').burst && !by('LONE_BURST001.jpg').burstOf, 'bursts: a single BURST photo is not a group');
+    const shown = () => bl.db.items.filter(i => !i.burstOf && !i.rawOf && !i.liveOf);
+    ok(shown().length === total - 2 - 1 - 2, 'bursts: 3 + 2 + 3 photos show as 3 items (' + shown().length + ' shown of ' + total + ')');
+    const origs = listOriginalsOf(broot);
+    await bl.flush();
+
+    // an index from before bursts loads and groups at open, and no file is touched
+    const bidx = path.join(broot, 'database', 'library.json');
+    const old = JSON.parse(fs.readFileSync(bidx, 'utf8'));
+    for (const i of old.items) { delete i.burst; delete i.burstOf; }
+    fs.writeFileSync(bidx, JSON.stringify(old));
+    let b2 = new Library(broot); await b2.open(); await b2.flush();
+    ok(b2.db.items.filter(i => i.burst).length === 3 && JSON.stringify(listOriginalsOf(broot)) === JSON.stringify(origs), 'bursts: an index from before bursts loads, groups at open, and no file is renamed, moved or deleted');
+    ok(JSON.parse(fs.readFileSync(bidx, 'utf8')).items.filter(i => i.burst).length === 3, 'bursts: and the grouping was saved');
+
+    // Apple: the id is in the file's EXIF MakerNote. Two photos with the same id are one burst, and a bad note is ignored.
+    const note = (uuid) => { const b = Buffer.alloc(14 + 2 + 12 + 4 + 40); b.write('Apple iOS\0', 0, 'latin1'); b.writeUInt16BE(1, 10); b.write('MM', 12, 'latin1'); b.writeUInt16BE(1, 14); b.writeUInt16BE(0x000B, 16); b.writeUInt16BE(2, 18); b.writeUInt32BE(uuid.length + 1, 20); b.writeUInt32BE(32, 24); b.write(uuid + '\0', 32, 'latin1'); return b; };
+    ok(appleBurstId(note('A1B2C3D4-0000-4000-8000-0123456789AB')) === 'A1B2C3D4-0000-4000-8000-0123456789AB' && appleBurstId(Buffer.from('not an apple note at all, nothing here')) === null && appleBurstId(null) === null, 'bursts: an iPhone burst id is read from the MakerNote, anything else gives none');
+    const plain = b2.db.items.filter(i => /^DSC_000[12]\.jpg$/.test(i.name));
+    for (const i of plain) i.burstId = 'A1B2C3D4-0000-4000-8000-0123456789AB';
+    b2.pairBursts();
+    const ap = plain.find(i => i.burst);
+    ok(ap && ap.burst.length === 1 && plain.some(i => i.burstOf === ap.id), 'bursts: two photos with the same iPhone burst id are grouped');
+    b2.buildMaps();
+
+    // Make cover: the shown photo changes, likes and albums follow, the count stays
+    const alb = b2.albumCreate('Self-test burst', [by('IMG_20200101_120000_BURST001.jpg').id]);
+    const c0 = b2.db.items.find(i => i.name === 'IMG_20200101_120000_BURST001.jpg');
+    b2.update([c0.id], { fav: true });
+    const m0 = b2.db.items.find(i => i.name === 'IMG_20200101_120000_BURST002.jpg');
+    b2.setBurstCover(m0.id);
+    ok(m0.burst?.length === 1 && m0.burst[0] === c0.id && c0.burstOf === m0.id && !c0.burst && m0.fav && !c0.fav, 'bursts: Make cover swaps the cover, and the like moves with it');
+    ok(b2.db.albums.find(a => a.id === alb.id).items.includes(m0.id) && !b2.db.albums.find(a => a.id === alb.id).items.includes(c0.id), 'bursts: and the album now holds the new cover');
+    ok(b2.setBurstCover(c0.id).length === 2 && c0.burst?.length === 1, 'bursts: and it can be changed back');
+
+    // Delete, restore, hide, unhide act on the whole burst
+    const S0 = b2.db.items.find(i => i.name === '20190830_175200_001.jpg');
+    b2.update([S0.id], { deleted: Date.now() });
+    ok(S0.burst.every(id => b2.byId.get(id).deleted), 'bursts: delete moves every photo to Recently Deleted');
+    b2.update([S0.id], { deleted: null });
+    ok(S0.burst.every(id => !b2.byId.get(id).deleted), 'bursts: and restore brings every photo back');
+    const bv = new Vault(broot); await bv.setup('burst test password');
+    const ids = [S0.id, ...S0.burst];
+    await bv.hide(b2, [S0.id], Library.isWebPhoto);
+    ok(ids.every(id => !b2.byId.has(id)) && bv.items.length === 3, 'bursts: hide takes every photo into Hidden');
+    await bv.unhide(b2, [S0.id]);
+    const S1 = b2.byId.get(S0.id);
+    ok(ids.every(id => b2.byId.has(id) && fs.existsSync(b2.originalPath(b2.byId.get(id)))) && S1.burst?.length === 2 && S1.burst.every(id => b2.byId.get(id).burstOf === S1.id), 'bursts: unhide puts every photo back, still one burst');
+    bv.lock();
+
+    // Purge sends every file to the Recycle Bin (stubbed). If the bin refuses one, the others still go and the burst shrinks.
+    const trashed = [];
+    const realTrash = require('electron').shell.trashItem;
+    const stuckFile = b2.originalPath(b2.byId.get(S1.burst[1]));
+    require('electron').shell.trashItem = async (f) => { if (f === stuckFile) throw new Error('refused'); trashed.push(f); fs.rmSync(f, { force: true }); };
+    try {
+      const r = await b2.purge([S1.id]);
+      ok(r.failed.length === 1 && trashed.length === 2 && !b2.byId.has(S1.id) && !b2.byId.get(S1.burst?.[0] ?? 'x'), 'bursts: purge bins the whole burst, and the file the bin refused stays');
+      const left = b2.db.items.find(i => i.name === b2.byId.get(r.failed[0])?.name);
+      ok(left && !left.burstOf && !left.burst && fs.existsSync(stuckFile), 'bursts: the refused photo shows on its own again');
+    } finally { require('electron').shell.trashItem = realTrash; }
+
+    // A burst imported into Hidden groups there too
+    await mk('IMG_20210202_101010_BURST001.jpg', 0, 40); await mk('IMG_20210202_101010_BURST002.jpg', 1, 40);
+    await bv.unlock('burst test password');
+    const hb = await bv.importFiles(b2, [path.join(bsrc, 'IMG_20210202_101010_BURST001.jpg'), path.join(bsrc, 'IMG_20210202_101010_BURST002.jpg')]);
+    const hc = bv.items.find(i => i.name === 'IMG_20210202_101010_BURST001.jpg');
+    ok(hb.added === 2 && hc?.burst?.length === 1 && bv.items.find(i => i.name === 'IMG_20210202_101010_BURST002.jpg').burstOf === hc.id, 'bursts: a burst imported into Hidden is grouped there too');
+    bv.lock();
+  }
+
   nothingLost('at the end');
 }
 

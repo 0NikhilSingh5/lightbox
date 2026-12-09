@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('lb', {
   vaultUnhide: invoke('vault:unhide'),
   vaultRemove: invoke('vault:remove'),
   vaultUpdate: invoke('vault:update'),
+  burstCover: invoke('burst:cover'),
+  vaultBurstCover: invoke('vault:burst-cover'),
   settings: invoke('settings:get'),
   setSettings: invoke('settings:set'),
   updateInstall: invoke('update:install'),
