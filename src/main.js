@@ -5,6 +5,7 @@ const fsp = fs.promises;
 const { Readable } = require('stream');
 const { Library, kindOf } = require('./library');
 const snapshots = require('./snapshots');
+const { unsafeLocation, WHY } = require('./location');
 const { Vault } = require('./vault');
 const { DeviceWatcher, listPhone, copyFromPhone } = require('./devices');
 const { Smart } = require('./smart');
@@ -96,7 +97,22 @@ let libError = null;
 
 // Opens the library at `root`. The current one stays open until the new one has opened, so a
 // failure leaves everything as it was.
+// Why a library can't live at `root`, or null. Not inside a folder that an update, an uninstall
+// or Windows would clear out. A library given through LIGHTBOX_LIBRARY is a developer's own
+// choice, so that one is left alone.
+function badPlace(root) {
+  const forced = process.env.LIGHTBOX_LIBRARY && path.resolve(process.env.LIGHTBOX_LIBRARY).toLowerCase() === path.resolve(root).toLowerCase();
+  if (forced) return null;
+  return unsafeLocation(root, {
+    install: app.isPackaged ? path.dirname(process.execPath) : null,
+    settings: app.getPath('userData'),
+    temp: app.getPath('temp'),
+  });
+}
+
 async function openLibrary(root) {
+  const bad = badPlace(root);
+  if (bad) throw Object.assign(new Error(WHY[bad]), { code: 'ELOCATION', reason: bad });
   const next = new Library(root);
   await next.open();
   if (smart) { await smart.stop().catch(() => {}); smart = null; }
@@ -591,7 +607,7 @@ function ipc() {
     const r = await dialog.showOpenDialog(win, {
       title: 'Choose where the library lives, or open an existing one',
       properties: ['openDirectory', 'createDirectory', 'showHiddenFiles'],
-      defaultPath: fs.existsSync(path.dirname(config.libraryPath)) ? path.dirname(config.libraryPath) : app.getPath('pictures'),
+      defaultPath: fs.existsSync(path.dirname(config.libraryPath)) && !badPlace(config.libraryPath) ? path.dirname(config.libraryPath) : app.getPath('pictures'),
     });
     if (r.canceled) return null;
     // Picking a drive or an ordinary folder makes a library inside it, not out of it.
@@ -645,7 +661,10 @@ app.whenReady().then(async () => {
     const root = process.env.LIGHTBOX_LIBRARY || config.libraryPath;
     try { await openLibrary(root); } catch (e) {
       logError('open library', e);
-      libError = { kind: 'missing', path: root, message: e.code === 'ENOENT' || e.code === 'EPERM' || e.code === 'EACCES' || e.code === 'ENODEV'
+      // A library in a place that gets wiped. It isn't opened and it isn't moved: the window
+      // explains, and the person moves it themselves.
+      if (e.code === 'ELOCATION') libError = { kind: 'location', path: root, reason: e.reason, message: e.message };
+      else libError = { kind: 'missing', path: root, message: e.code === 'ENOENT' || e.code === 'EPERM' || e.code === 'EACCES' || e.code === 'ENODEV'
         ? 'Lightbox can’t reach your library. If it’s on an external drive, plug the drive in and try again.'
         : 'Lightbox couldn’t open your library: ' + e.message };
     }
