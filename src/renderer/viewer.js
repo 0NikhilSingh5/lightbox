@@ -29,6 +29,7 @@ export class Viewer {
     live.onmouseenter = () => this.playLive(true);
     live.onmouseleave = () => this.playLive(false);
     live.onclick = () => this.playLive(true);
+    $('#v-raw').onclick = () => { this.showRaw = !this.showRaw; this.redraw(); };
 
     this.stage.addEventListener('wheel', e => this.wheel(e), { passive: false });
     this.stage.addEventListener('dblclick', e => this.dbl(e));
@@ -67,6 +68,7 @@ export class Viewer {
   open(list, i, fromRect) {
     this.list = list;
     this.i = i;
+    this.showRaw = false;
     this.isOpen = true;
     this.el.hidden = false;
     this.el.classList.remove('idle');
@@ -163,7 +165,8 @@ export class Viewer {
       inner.appendChild(v);
       return;
     }
-    const url = this.o.fullUrl(it);
+    const raw = this.showRaw && it.raw;
+    const url = raw ? this.o.rawUrl(it) : this.o.fullUrl(it);
     const img = new Image();
     img.className = 'full';
     img.draggable = false;
@@ -174,7 +177,7 @@ export class Viewer {
       inner.appendChild(img);
       requestAnimationFrame(() => img.classList.add('ok'));
       if (!it.w && img.naturalWidth) this.o.learnSize?.(it, img.naturalWidth, img.naturalHeight);
-    }).catch(() => {});
+    }).catch(() => { if (raw) this.rawFailed(box); });
     if (it.live) {
       const v = document.createElement('video');
       v.className = 'v-live';
@@ -185,6 +188,18 @@ export class Viewer {
       v.onended = () => v.classList.remove('on');
       inner.appendChild(v);
     }
+  }
+
+  // Windows had no preview for the RAW half. Say so, and the pill goes back to the JPEG.
+  rawFailed(box) {
+    if (box !== this.box) return;
+    this.showRaw = false;
+    this.update();
+    const m = document.createElement('div');
+    m.className = 'v-msg';
+    m.innerHTML = '<div>Windows can’t show a preview of this RAW.<br><button class="btn">Back to the JPEG</button></div>';
+    m.querySelector('button').onclick = () => this.redraw();
+    box.appendChild(m);
   }
 
   cantShow(box, it, msg) {
@@ -225,6 +240,7 @@ export class Viewer {
     const old = this.box;
     old?.querySelector('video')?.pause();
     this.i = n;
+    this.showRaw = false; // a RAW + JPEG pair always opens on the JPEG
     this.z = { s: 1, x: 0, y: 0 };
     const it = this.item;
     const box = this.makeBox(it);
@@ -276,6 +292,10 @@ export class Viewer {
     fav.classList.toggle('on', !!it.fav);
     fav.hidden = !!it.deleted;
     $('#v-live').hidden = !it.live;
+    const rp = $('#v-raw');
+    rp.hidden = !it.raw;
+    rp.classList.toggle('on', !!this.showRaw);
+    rp.title = this.showRaw ? 'Showing the RAW. Click for the JPEG' : 'Showing the JPEG. Click for the RAW';
     $('#v-prev').disabled = this.i === 0;
     $('#v-next').disabled = this.i === this.list.length - 1;
     const del = $('#v-del');

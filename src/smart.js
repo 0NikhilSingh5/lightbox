@@ -8,6 +8,7 @@ const { EventEmitter } = require('events');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const { isPart } = require('./groups');
 
 const DIM = 512;
 const REC = 16 + 8 + 4 + DIM * 4; // id, dhash, sharpness, vector
@@ -64,7 +65,7 @@ class Smart extends EventEmitter {
   }
 
   candidates() {
-    return this.lib.db.items.filter(i => !i.liveOf && !i.noThumb);
+    return this.lib.db.items.filter(i => !isPart(i) && !i.noThumb);
   }
 
   async start() {

@@ -15,6 +15,7 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const { quickHash, isWebPhoto } = require('./library');
+const { isPart } = require('./groups');
 
 const MARKER = '.lightbox-backup.json';
 const LEVELS = {
@@ -101,7 +102,7 @@ class Backups extends EventEmitter {
     let full = 0, small = 0, tiny = 0;
     for (const it of this.lib.db.items) {
       full += it.size || 0;
-      if (it.deleted || it.liveOf) continue;
+      if (it.deleted || isPart(it)) continue;
       if (it.kind === 'video') {
         const s = it.duration || (it.size / 2e6);
         small += Math.min(it.size, s * 5.2e6 / 8);
@@ -211,7 +212,7 @@ class Backups extends EventEmitter {
     if (!marker) throw new Error('The backup drive isn’t connected.');
     marker.items ||= {};
     const signal = job.ctl.signal;
-    const items = lib.db.items.filter(it => !marker.items[it.id] && (b.kind === 'full' || (!it.deleted && !it.liveOf)));
+    const items = lib.db.items.filter(it => !marker.items[it.id] && (b.kind === 'full' || (!it.deleted && !isPart(it))));
     job.total = items.length;
     this.progress(job);
 

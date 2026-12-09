@@ -550,7 +550,10 @@ function ipc() {
     const r = await dialog.showOpenDialog(win, { title: 'Export originals to', properties: ['openDirectory', 'createDirectory'] });
     if (r.canceled) return 0;
     let n = 0, failed = 0;
-    for (const id of idList(ids)) {
+    // A RAW + JPEG pair exports both files. A Live Photo exports the still, as before.
+    const want = [];
+    for (const id of idList(ids)) { want.push(id); const r = lib.byId.get(id)?.raw; if (r) want.push(r); }
+    for (const id of want) {
       const it = lib.byId.get(id);
       if (!it) continue;
       // `|| undefined`: a name with no extension slices to the end, not to nothing.
