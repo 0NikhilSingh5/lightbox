@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.8
 
 - In whole-photo view, badges like RAW + JPEG and the selection now sit on the photo itself, not in the empty space around it.
 - Switching between square tiles and whole photos now glides each photo into shape instead of jumping.
