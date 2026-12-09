@@ -434,6 +434,16 @@ let adoptStarted = null; // the library this was already started for
 
 // Once per opened library, a few seconds after the window has it, so starting stays fast. If an
 // import is running, it waits for it to end instead of racing it. Only ever adds.
+// One-time read of iPhone burst ids in a library from before bursts (see Library.backfillBurstIds).
+// It waits for imports and carries on at the next start if it is stopped.
+function scanBursts(mine, tries) {
+  if (lib !== mine || mine.db.burstScan === 1) return;
+  mine.backfillBurstIds({ pause: () => !!busy }).then((r) => {
+    if (r.state === 'paused' && tries < 40 && !quitting) return setTimeout(() => scanBursts(mine, tries + 1), 30000);
+    if (r.state === 'done') logNote(`burst scan: looked at ${r.checked} Apple photos, found ${r.found} with a burst id, ${r.grouped} bursts grouped`);
+  }).catch((e) => logError('burst scan', e));
+}
+
 function scheduleAdopt() {
   if (!lib || adoptStarted === lib) return;
   const mine = adoptStarted = lib;
@@ -451,6 +461,7 @@ function scheduleAdopt() {
       }
       if (r.added) send('library:adopted', { added: r.added });
     } catch (e) { logError('adopt at start', e); }
+    scanBursts(mine, 0);
   };
   setTimeout(() => attempt(0), 4000);
 }
@@ -839,6 +850,7 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
+  if (lib) lib.scanStop = true;
   devices.stop(); watcher?.stop(); busy?.abort(); backups?.cancel(); smart?.stop(); lib?.abortCopy(); lib?.flushSync();
   // electron-updater also installs a downloaded update on a normal quit, without the Restart
   // button. So the same copy is made here, in one go. If it can't be made, the update waits.

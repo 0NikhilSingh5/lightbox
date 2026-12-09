@@ -155,7 +155,7 @@ async function readMeta(file, kind, stat) {
     if (x.FocalLength) cam.focal = x.FocalLength;
     if (Object.keys(cam).length) meta.camera = cam;
     if (typeof x.latitude === 'number' && typeof x.longitude === 'number') meta.gps = [x.latitude, x.longitude];
-    const burst = appleBurstId(x.MakerNote);
+    const burst = appleBurstId(x.makerNote ?? x.MakerNote);
     if (burst) meta.burstId = burst;
   } catch { /* no EXIF: keep the file date */ }
   return meta;
@@ -788,6 +788,42 @@ class Library extends EventEmitter {
       changed.push(jpg, raw);
     }
     return changed;
+  }
+
+  // One-time pass over a library that existed before bursts: an iPhone's burst id is in the file's
+  // EXIF, and was only read at import. Reads just that one tag from Apple photos that have none yet,
+  // a few at a time with a pause between, then groups once. READ ONLY: no photo is written to,
+  // moved or renamed, and a file that can't be read is skipped. `db.burstScan = 1` says it is done,
+  // so it runs once per library. Each photo it has looked at carries `burstChecked` until the end,
+  // so a stop (app closed, an import started) carries on where it was. `pause()` says to stop now
+  // (an import is running). Returns { state: 'done' | 'paused' | 'already', checked, found, grouped }.
+  async backfillBurstIds({ pause = () => false, batch = 20, gap = 60 } = {}) {
+    const out = { state: 'done', checked: 0, found: 0, grouped: 0 };
+    if (this.db.burstScan === 1) return { ...out, state: 'already' };
+    const todo = this.db.items.filter(i => i.kind === 'photo' && !i.deleted && !i.burstId && !i.burstChecked && /apple/i.test(i.camera?.make || ''));
+    for (let k = 0; k < todo.length; k += batch) {
+      if (this.scanStop || pause() || this.importing) { this.save(); return { ...out, state: 'paused' }; }
+      for (const it of todo.slice(k, k + batch)) {
+        let file;
+        try { file = this.originalPath(it); } catch { it.burstChecked = 1; continue; }
+        try {
+          const x = await exifr.parse(file, { tiff: false, ifd0: false, exif: true, gps: false, xmp: false, icc: false, iptc: false, ifd1: false, makerNote: true, pick: ['makerNote'] });
+          const id = appleBurstId(x?.makerNote ?? x?.MakerNote);
+          if (id) { it.burstId = id; out.found++; }
+        } catch { /* unreadable or gone: skipped */ }
+        it.burstChecked = 1;
+        out.checked++;
+      }
+      this.save();
+      await new Promise(r => setTimeout(r, gap));
+    }
+    for (const i of this.db.items) delete i.burstChecked;
+    this.db.burstScan = 1;
+    const changed = out.found ? this.pairStacks() : [];
+    out.grouped = new Set(changed.filter(i => i.burst).map(i => i.id)).size;
+    this.save();
+    if (changed.length) this.emit('changed', [...new Set(changed)]);
+    return out;
   }
 
   // Everything that stands several files in for one item: RAW + JPEG pairs first, then bursts.

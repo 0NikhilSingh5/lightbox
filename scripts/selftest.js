@@ -682,6 +682,72 @@ async function run() {
     const hc = bv.items.find(i => i.name === 'IMG_20210202_101010_BURST001.jpg');
     ok(hb.added === 2 && hc?.burst?.length === 1 && bv.items.find(i => i.name === 'IMG_20210202_101010_BURST002.jpg').burstOf === hc.id, 'bursts: a burst imported into Hidden is grouped there too');
     bv.lock();
+
+    // 15. A library from before bursts: iPhone burst ids sit in the photos' EXIF but were never read.
+    // The one-time scan reads them (read only), groups once, and does not run again.
+    const aroot = path.join(tmp, 'Backfill Library.lightbox');
+    const asrc = path.join(srcDir, 'backfill'); fs.mkdirSync(asrc, { recursive: true });
+    const UU = '0A1B2C3D-1111-4222-8333-444455556666';
+    // A JPEG with an Apple-style MakerNote in its EXIF, built by hand (no photo library can write one).
+    const noteJpeg = async (name, uuid, sec) => {
+      let jpg = await sharp({ create: { width: 160, height: 100, channels: 3, background: { r: (sec * 53) % 255, g: (sec * 29) % 255, b: 120 } } })
+        .composite([{ input: Buffer.from(`<svg width="160" height="100"><circle cx="${20 + sec * 9}" cy="50" r="${8 + sec}" fill="white"/></svg>`) }]).jpeg().toBuffer();
+      if (uuid) {
+        const mn = note(uuid);
+        const tiff = Buffer.alloc(44 + mn.length);
+        tiff.write('MM', 0, 'latin1'); tiff.writeUInt16BE(0x2A, 2); tiff.writeUInt32BE(8, 4);
+        tiff.writeUInt16BE(1, 8); tiff.writeUInt16BE(0x8769, 10); tiff.writeUInt16BE(4, 12); tiff.writeUInt32BE(1, 14); tiff.writeUInt32BE(26, 18);
+        tiff.writeUInt16BE(1, 26); tiff.writeUInt16BE(0x927C, 28); tiff.writeUInt16BE(7, 30); tiff.writeUInt32BE(mn.length, 32); tiff.writeUInt32BE(44, 36);
+        mn.copy(tiff, 44);
+        const body = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff]);
+        const hdr = Buffer.alloc(4); hdr.writeUInt16BE(0xFFE1, 0); hdr.writeUInt16BE(body.length + 2, 2);
+        jpg = Buffer.concat([jpg.subarray(0, 2), hdr, body, jpg.subarray(2)]);
+      }
+      const f = path.join(asrc, name); fs.writeFileSync(f, jpg);
+      const t = new Date(2024, 9, 1, 10, 0, sec); fs.utimesSync(f, t, t);
+    };
+    for (let k = 0; k < 3; k++) await noteJpeg(`IMG_70${k}.JPG`, UU, k);
+    await noteJpeg('IMG_703.JPG', null, 3);                              // an Apple photo with no burst id
+    await noteJpeg('IMG_704.JPG', '0A1B2C3D-9999-4222-8333-000000000000', 4); // a single photo with its own id
+    await noteJpeg('OTHER_1.JPG', UU, 5);                                // not an Apple photo (no Make): never read
+    const al = new Library(aroot); await al.open();
+    await al.importFiles(fs.readdirSync(asrc).map(f => path.join(asrc, f)), { move: false, label: 'selftest' });
+    await al.flush();
+    ok(al.db.items.filter(i => i.burst).length === 1, 'backfill: (new imports already group on their burst id)');
+    // Make it look like a library from before: no burstId, no grouping, and the photos came from an iPhone
+    const aidx = path.join(aroot, 'database', 'library.json');
+    const old2 = JSON.parse(fs.readFileSync(aidx, 'utf8'));
+    for (const i of old2.items) { delete i.burstId; delete i.burst; delete i.burstOf; if (!i.name.startsWith('OTHER')) i.camera = { make: 'Apple', model: 'iPhone 15' }; }
+    fs.writeFileSync(aidx, JSON.stringify(old2));
+    const before = listOriginalsOf(aroot);
+    const sums = (r) => before.map(f => crypto.createHash('md5').update(fs.readFileSync(path.join(r, f))).digest('hex')).join();
+    const sumBefore = sums(aroot);
+    let a2 = new Library(aroot); await a2.open();
+    ok(a2.db.items.every(i => !i.burst && !i.burstOf) && !a2.db.burstScan, 'backfill: the old library has no bursts and has not been scanned');
+    // stopped partway: carries on where it left off
+    let calls = 0;
+    const r1 = await a2.backfillBurstIds({ batch: 1, gap: 1, pause: () => ++calls > 2 });
+    ok(r1.state === 'paused' && r1.checked === 2 && a2.db.items.filter(i => i.burstChecked).length === 2 && !a2.db.burstScan, 'backfill: stopped partway (an import started): not marked done, 2 photos remembered as looked at');
+    const r2 = await a2.backfillBurstIds({ batch: 2, gap: 1 });
+    ok(r2.state === 'done' && r2.checked === 3 && r2.found >= 2, 'backfill: carried on with the rest only (' + r2.checked + ' more looked at)');
+    const same = a2.db.items.filter(i => /^IMG_70[012]/.test(i.name));
+    const cover = same.find(i => i.burst);
+    ok(cover && cover.burst.length === 2 && same.filter(i => i.burstOf === cover.id).length === 2, 'backfill: the three photos with the same Apple burst id are now one burst');
+    ok(!a2.db.items.find(i => i.name === 'IMG_703.JPG').burstId && !a2.db.items.find(i => i.name === 'IMG_703.JPG').burstOf && !a2.db.items.find(i => i.name === 'IMG_704.JPG').burstOf, 'backfill: a photo with no id, and one with an id of its own, are left alone');
+    const oth = a2.db.items.find(i => i.name === 'OTHER_1.JPG');
+    ok(!oth.burstId && !oth.burstOf, 'backfill: a photo that is not from an Apple camera is not read');
+    ok(a2.db.burstScan === 1 && !a2.db.items.some(i => i.burstChecked), 'backfill: the library is marked done and the per-photo marks are gone');
+    ok(sums(aroot) === sumBefore && JSON.stringify(listOriginalsOf(aroot)) === JSON.stringify(before), 'backfill: read only, every photo is byte for byte the same and in the same place');
+    const idx2 = JSON.parse(fs.readFileSync(aidx, 'utf8').toString());
+    await a2.flush();
+    ok(JSON.parse(fs.readFileSync(aidx, 'utf8')).burstScan === 1, 'backfill: the done flag is saved');
+    // a second run does nothing
+    for (const i of a2.db.items) if (/^IMG_70[0-4]/.test(i.name)) delete i.burstId;
+    const r3 = await a2.backfillBurstIds({ batch: 5, gap: 1 });
+    ok(r3.state === 'already' && r3.checked === 0, 'backfill: the flag stops a second run');
+    // and it survives a restart
+    a2 = new Library(aroot); await a2.open();
+    ok((await a2.backfillBurstIds({ gap: 1 })).state === 'already' && a2.db.items.filter(i => i.burst).length === 1, 'backfill: after a restart it does not run again, and the burst is still grouped');
   }
 
   nothingLost('at the end');
