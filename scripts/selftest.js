@@ -18,7 +18,7 @@ const { execFileSync } = require('child_process');
 
 const SRC = path.join(__dirname, '..', 'src');
 const sharp = require('sharp');
-const { Library } = require(path.join(SRC, 'library.js'));
+const { Library, quickHash, sameFile } = require(path.join(SRC, 'library.js'));
 const snapshots = require(path.join(SRC, 'snapshots.js'));
 const updatePrep = require(path.join(SRC, 'updateprep.js'));
 const updateCheck = require(path.join(SRC, 'updatecheck.js'));
@@ -171,6 +171,35 @@ async function run() {
   everSeen.delete(path.relative(root, lib.originalPath(victim))); // this one we removed ourselves
   const gone = await lib.checkOriginals();
   ok(gone.length === 1 && gone[0].id === victim.id && lib.db.items.length === 20, 'a missing original is reported, and its entry is kept');
+
+  // 10. Two different photos can look the same to the quick fingerprint (size, first 64 KB, last 64 KB).
+  // Only a full comparison may call one a duplicate, and only then is a source thrown away.
+  const jpeg = await sharp({ create: { width: 64, height: 48, channels: 3, background: { r: 200, g: 30, b: 90 } } }).jpeg().toBuffer();
+  const twin = (middle) => { const b = Buffer.alloc(200 * 1024); jpeg.copy(b); if (middle) b.fill(7, 100 * 1024, 100 * 1024 + 100); return b; };
+  const dupDir = path.join(srcDir, 'dup');
+  fs.mkdirSync(dupDir, { recursive: true });
+  const fileA = path.join(dupDir, 'twin_a.jpg'), fileB = path.join(dupDir, 'twin_b.jpg'), fileC = path.join(dupDir, 'twin_c.jpg');
+  fs.writeFileSync(fileA, twin(false));
+  fs.writeFileSync(fileB, twin(true));
+  fs.writeFileSync(fileC, twin(false));
+  const hashA = await quickHash(fileA, fs.statSync(fileA).size), hashB = await quickHash(fileB, fs.statSync(fileB).size);
+  ok(hashA === hashB && fs.statSync(fileA).size === fs.statSync(fileB).size, 'two files with the same size and ends, but a different middle, share the quick fingerprint');
+  ok(await sameFile(fileA, fileC) && !(await sameFile(fileA, fileB)) && !(await sameFile(fileA, path.join(dupDir, 'nope.jpg'))), 'sameFile: same bytes yes, different middle no, missing file no');
+  const before = lib.db.items.length;
+  const d1 = await lib.importFiles([fileA], { move: false, label: 'selftest' });
+  ok(d1.added === 1 && lib.db.items.length === before + 1, 'the first of the two is imported');
+  const bytesB = fs.readFileSync(fileB);
+  const d2 = await lib.importFiles([fileB], { move: true, label: 'selftest' });
+  const itemB = lib.db.items.find(i => i.name === 'twin_b.jpg');
+  ok(d2.added === 1 && lib.db.items.length === before + 2, 'the look-alike with a different middle is imported too, not skipped');
+  ok(itemB && Buffer.compare(fs.readFileSync(lib.originalPath(itemB)), bytesB) === 0, 'the look-alike is in the library with all its bytes (it was not sent to the Recycle Bin)');
+  const d3 = await lib.importFiles([fileC], { move: false, label: 'selftest' });
+  ok(d3.added === 0 && lib.db.items.length === before + 2 && fs.existsSync(fileC), 'a true copy of an imported photo is still skipped');
+  // The library's own copy has gone: the source is the only one left, so it must be imported.
+  const itemA = lib.db.items.find(i => i.name === 'twin_a.jpg');
+  fs.rmSync(lib.originalPath(itemA));
+  const d4 = await lib.importFiles([fileC], { move: false, label: 'selftest' });
+  ok(d4.added === 1 && fs.existsSync(fileC), 'a photo whose library copy is missing is imported, not treated as a duplicate');
 
   nothingLost('at the end');
 }

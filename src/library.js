@@ -35,6 +35,28 @@ const kindOf = (file) => {
 const newId = () => crypto.randomBytes(8).toString('hex');
 const keyOf = (name, size) => name.toLowerCase() + ':' + size;
 
+// Are these two files the same, byte for byte? Any trouble reading either one counts as "no".
+async function sameFile(a, b) {
+  let fa = null, fb = null;
+  try {
+    fa = await fsp.open(a, 'r');
+    fb = await fsp.open(b, 'r');
+    const [sa, sb] = await Promise.all([fa.stat(), fb.stat()]);
+    if (sa.size !== sb.size) return false;
+    const chunk = 1024 * 1024;
+    const x = Buffer.alloc(chunk), y = Buffer.alloc(chunk);
+    for (let pos = 0; pos < sa.size; pos += chunk) {
+      const n = Math.min(chunk, sa.size - pos);
+      const [ra, rb] = await Promise.all([fa.read(x, 0, n, pos), fb.read(y, 0, n, pos)]);
+      if (ra.bytesRead !== n || rb.bytesRead !== n || x.compare(y, 0, n, 0, n) !== 0) return false;
+    }
+    return true;
+  } catch { return false; } finally {
+    await fa?.close().catch(() => {});
+    await fb?.close().catch(() => {});
+  }
+}
+
 function pool(limit) {
   let active = 0;
   const queue = [];
@@ -565,8 +587,21 @@ class Library extends EventEmitter {
     const st = await fsp.stat(src);
     const hash = await quickHash(src, st.size);
     if (this.hashes.has(hash)) {
-      if (move) await shell.trashItem(src).catch(() => {});
-      return null;
+      // The fingerprint is only the size and the two ends of the file. It says "maybe the same".
+      // Only a full comparison says "same", and only then is the source thrown away.
+      const mates = this.db.items.filter(i => i.hash === hash);
+      // Only a hidden photo has this fingerprint, and it can't be compared. Leave the source alone.
+      if (!mates.length) return null;
+      for (const it of mates) {
+        let file;
+        try { file = this.originalPath(it); } catch { continue; }
+        if (path.resolve(src).toLowerCase() === file.toLowerCase()) return null; // that is the library's own copy
+        if (await sameFile(src, file)) {
+          if (move) await shell.trashItem(src).catch(() => {});
+          return null;
+        }
+      }
+      // Same fingerprint, different photo (or the library's copy is gone): import it like any other.
     }
     const meta = await readMeta(src, kind, st);
     const d = new Date(meta.taken);
@@ -623,6 +658,11 @@ class Library extends EventEmitter {
     return hidden;
   }
 
+  // Forget a fingerprint, unless a photo that stays still has it (two different photos can share one).
+  releaseHash(hash, going) {
+    if (!this.db.items.some(i => i.hash === hash && !going.has(i.id))) this.hashes.delete(hash);
+  }
+
   // Removes items from the index without touching files (the vault has taken them).
   dropItems(ids, keepHashes) {
     const drop = new Set(ids);
@@ -633,7 +673,7 @@ class Library extends EventEmitter {
       this.thumbs.delete(id);
       this.previews.delete(id);
       this.known.delete(keyOf(it.name, it.size));
-      if (keepHashes) this.db.hiddenHashes.push(it.hash); else this.hashes.delete(it.hash);
+      if (keepHashes) this.db.hiddenHashes.push(it.hash); else this.releaseHash(it.hash, drop);
     }
     this.db.items = this.db.items.filter(i => !drop.has(i.id));
     for (const a of this.db.albums) a.items = a.items.filter(id => !drop.has(id));
@@ -710,7 +750,7 @@ class Library extends EventEmitter {
       await fsp.rm(this.thumbFile(id), { force: true }).catch(() => {});
       await fsp.rm(path.join(this.cache, 'previews', id + '.jpg'), { force: true }).catch(() => {});
       this.byId.delete(id);
-      this.hashes.delete(it.hash);
+      this.releaseHash(it.hash, all);
       this.known.delete(keyOf(it.name, it.size));
       this.thumbs.delete(id);
     }
@@ -761,4 +801,4 @@ class Library extends EventEmitter {
   }
 }
 
-module.exports = { Library, kindOf, quickHash, isWebPhoto: (it) => WEB_PHOTO.has(it.ext), PHOTO_EXT, VIDEO_EXT };
+module.exports = { Library, kindOf, quickHash, sameFile, isWebPhoto: (it) => WEB_PHOTO.has(it.ext), PHOTO_EXT, VIDEO_EXT };
