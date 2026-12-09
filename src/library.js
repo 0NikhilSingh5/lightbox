@@ -14,6 +14,7 @@ const { EventEmitter } = require('events');
 const { nativeImage, shell } = require('electron');
 const exifr = require('exifr');
 const { videoMeta } = require('./mp4');
+const snapshots = require('./snapshots');
 
 const PHOTO_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.heif', '.avif', '.jxl',
   '.dng', '.cr2', '.cr3', '.nef', '.arw', '.orf', '.rw2', '.raf', '.srw', '.pef']);
@@ -123,6 +124,52 @@ async function walk(dir, out, depth = 0) {
   }
 }
 
+// Reads an index file. Throws if it can't be used as one.
+async function readIndex(file) {
+  const db = JSON.parse((await fsp.readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+  if (!db || typeof db !== 'object' || !Array.isArray(db.items)) throw new Error('not a library index');
+  if (!Array.isArray(db.albums)) db.albums = [];
+  const before = db.items.length;
+  db.items = db.items.filter(i => i && typeof i.id === 'string' && typeof i.file === 'string');
+  for (const a of db.albums) if (!Array.isArray(a.items)) a.items = [];
+  // Entries that couldn't be used. Their photos are still in Originals and get found again.
+  Object.defineProperty(db, 'dropped', { value: before - db.items.length, enumerable: false });
+  return db;
+}
+
+// True if there is at least one photo or video anywhere under `dir`.
+async function hasMedia(dir, depth = 0) {
+  if (depth > 10) return false;
+  let entries;
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return false; }
+  for (const e of entries) if (e.isFile() && kindOf(e.name) && !e.name.startsWith('._')) return true;
+  for (const e of entries) {
+    if (e.isDirectory() && !SKIP_DIRS.has(e.name.toLowerCase()) && !e.name.startsWith('.') && await hasMedia(path.join(dir, e.name), depth + 1)) return true;
+  }
+  return false;
+}
+
+// The index record for a file that is already in the library. One place for it, so a photo that
+// was imported and one that was found again later look the same.
+function makeItem({ root, dest, name, kind, st, meta, hash, added = Date.now() }) {
+  const ext = path.extname(name);
+  const item = {
+    id: newId(),
+    file: path.relative(root, dest).split(path.sep).join('/'),
+    name,
+    kind,
+    ext: ext.toLowerCase(),
+    size: st.size,
+    taken: Math.round(meta.taken),
+    added: Math.round(added),
+    ar: meta.w && meta.h ? +(meta.w / meta.h).toFixed(4) : (kind === 'video' ? 1.7778 : 1.3333),
+    hash,
+  };
+  for (const k of ['w', 'h', 'duration', 'camera', 'gps']) if (meta[k] !== undefined) item[k] = meta[k];
+  if (kind === 'photo' && /^screen ?shot|^screenshot|^capture/i.test(name) && !meta.camera) item.screenshot = true;
+  return item;
+}
+
 class Library extends EventEmitter {
   constructor(root) {
     super();
@@ -140,6 +187,8 @@ class Library extends EventEmitter {
     this.committed = 0;
     this.partFile = null;            // the file being copied in right now, if any
     this.damaged = null;             // where a library.json that couldn't be read was kept
+    this.restored = null;            // { from, time, items, reconciled, missing } when the index came from a snapshot
+    this.rebuilt = null;             // how many photos the index was rebuilt from, when there was no snapshot
   }
 
   async open() {
@@ -148,35 +197,115 @@ class Library extends EventEmitter {
     await fsp.mkdir(path.join(this.cache, 'thumbs'), { recursive: true });
     await fsp.mkdir(path.join(this.root, 'database'), { recursive: true });
     await fsp.mkdir(path.join(this.cache, 'previews'), { recursive: true });
-    try {
-      const db = JSON.parse((await fsp.readFile(this.dbFile, 'utf8')).replace(/^\uFEFF/, ''));
-      if (!db || typeof db !== 'object' || !Array.isArray(db.items)) throw new Error('not a library index');
-      if (!Array.isArray(db.albums)) db.albums = [];
-      db.items = db.items.filter(i => i && typeof i.id === 'string' && typeof i.file === 'string');
-      for (const a of db.albums) if (!Array.isArray(a.items)) a.items = [];
-      this.db = db;
-    } catch (e) {
-      if (e.code !== 'ENOENT') {
-        // Keep a broken index instead of overwriting it with an empty one, and say so.
-        this.damaged = this.dbFile + '.broken-' + Date.now();
-        await fsp.copyFile(this.dbFile, this.damaged).catch(() => { this.damaged = this.dbFile; });
-      }
-      this.db = { version: 1, items: [], albums: [] };
+    const originals = path.join(this.root, 'Originals');
+    let db = null, failure = null;
+    try { db = await readIndex(this.dbFile); } catch (e) { failure = e; }
+    const unreadable = !!failure && failure.code !== 'ENOENT';
+    if (unreadable) {
+      // Keep the broken file whatever happens next.
+      this.damaged = this.dbFile + '.broken-' + Date.now();
+      await fsp.copyFile(this.dbFile, this.damaged).catch(() => { this.damaged = this.dbFile; });
     }
+    // An index that is damaged, missing, or empty while photos sit in Originals is not "an empty
+    // library". The photos are the library. Bring the list back, never start over on top of them.
+    if (unreadable || ((failure || (db && !db.items.length)) && await hasMedia(originals))) {
+      db = await this.recover();
+    } else if (!db) {
+      db = { version: 1, items: [], albums: [] };
+    }
+    this.db = db;
+    if (db.dropped) { await this.reconcile(); this.reindexed = true; }
     this.byId = new Map(this.db.items.map(i => [i.id, i]));
     this.hashes = new Set(this.db.items.map(i => i.hash));
     this.known = new Set(this.db.items.map(i => keyOf(i.name, i.size)));
     if (!Array.isArray(this.db.hiddenHashes)) this.db.hiddenHashes = [];
     if (!Array.isArray(this.db.cleanupKept)) this.db.cleanupKept = [];
     for (const h of this.db.hiddenHashes) this.hashes.add(h);
-    if (!fs.existsSync(this.dbFile) || this.damaged) await this.flush();
+    if (this.restored) this.restored.missing = (await this.checkOriginals()).length;
+    if (!fs.existsSync(this.dbFile) || this.damaged || this.restored || this.rebuilt || this.reindexed) await this.flush();
     if (fresh || !fs.existsSync(path.join(this.root, 'desktop.ini'))) await this.packageFolder().catch(() => {});
     // Empty out Recently Deleted after 30 days, like a phone does.
     const cutoff = Date.now() - TRASH_DAYS * 86400000;
     const old = this.db.items.filter(i => i.deleted && i.deleted < cutoff).map(i => i.id);
     // If the Recycle Bin won't take some, they stay in Recently Deleted and get tried again next time.
-    if (old.length) await this.purge(old).catch(() => {});
+    // Not on the start that just recovered the index: let the person see the library first.
+    if (old.length && !this.restored && !this.rebuilt) await this.purge(old).catch(() => {});
     fsp.rm(path.join(this.cache, 'staging'), { recursive: true, force: true }).catch(() => {});
+  }
+
+  // The index can't be used, but there are photos. Use the newest copy of the index that opens
+  // and has photos in it. With none, rebuild the list from the photos themselves. No file is
+  // moved, copied or changed either way: they are already where they belong.
+  async recover() {
+    const snap = snapshots.newestUsable(this.root);
+    let db = null;
+    if (snap) { try { db = await readIndex(snap.file); } catch { db = null; } }
+    if (db && db.items.length) {
+      this.db = db;
+      // Photos added after that copy was taken are in Originals but not in it.
+      const reconciled = await this.reconcile();
+      this.restored = { from: snap.name, time: snap.time, items: db.items.length, reconciled, missing: 0 };
+      return db;
+    }
+    const files = await this.originalFiles();
+    const items = await this.itemsFromFiles(files);
+    this.skipped = files.length - items.length;
+    db = { version: 1, items, albums: [] };
+    if (items.length) { this.pairLivePhotos(items); this.rebuilt = items.length; }
+    return db;
+  }
+
+  originalFiles() {
+    const out = [];
+    return walk(path.join(this.root, 'Originals'), out).then(() => out);
+  }
+
+  relOf(file) {
+    return path.relative(this.root, file).split(path.sep).join('/');
+  }
+
+  // Adds photos and videos found in Originals that the index doesn't list. Returns how many.
+  async reconcile() {
+    const have = new Set(this.db.items.map(i => i.file.toLowerCase()));
+    const extra = (await this.originalFiles()).filter(f => !have.has(this.relOf(f).toLowerCase()));
+    const items = await this.itemsFromFiles(extra);
+    this.skipped = (this.skipped || 0) + extra.length - items.length;
+    this.db.items.push(...items);
+    this.pairLivePhotos(items);
+    return items.length;
+  }
+
+  async itemsFromFiles(files) {
+    const out = [];
+    for (let i = 0; i < files.length; i += 6) {
+      const got = await Promise.all(files.slice(i, i + 6).map(f => this.itemFromFile(f).catch(e => { console.error('could not read', f, e.message); return null; })));
+      for (const it of got) if (it) out.push(it);
+    }
+    return out;
+  }
+
+  async itemFromFile(file) {
+    const kind = kindOf(file);
+    if (!kind) return null;
+    const st = await fsp.stat(file);
+    const hash = await quickHash(file, st.size);
+    const meta = await readMeta(file, kind, st);
+    // The file was created when it was imported, which is the closest thing to "added" that's left.
+    return makeItem({ root: this.root, dest: file, name: path.basename(file), kind, st, meta, hash, added: st.birthtimeMs || st.mtimeMs });
+  }
+
+  // Items whose original file can't be found. Checked in small batches so the app stays
+  // responsive on a big library. Reports them. It never removes anything from the index.
+  async checkOriginals() {
+    const items = [...this.db.items];
+    const missing = [];
+    for (let i = 0; i < items.length; i += 200) {
+      await Promise.all(items.slice(i, i + 200).map(async it => {
+        try { await fsp.access(this.originalPath(it)); } catch { missing.push(it); }
+      }));
+      await new Promise(r => setImmediate(r));
+    }
+    return missing;
   }
 
   // Makes the library look like one file in Explorer: our icon, a tooltip, a warning before
@@ -394,6 +523,9 @@ class Library extends EventEmitter {
     } finally {
       this.importing = null;
       this.emit('progress', null);
+      // Written now, not in three seconds. A crash in that gap would leave photos in Originals
+      // that the index doesn't list.
+      await this.flush().catch(() => {});
     }
   }
 
@@ -436,20 +568,7 @@ class Library extends EventEmitter {
       await copyIn();
     }
     await fsp.utimes(dest, new Date(), new Date(st.mtimeMs)).catch(() => {});
-    const item = {
-      id: newId(),
-      file: path.relative(this.root, dest).split(path.sep).join('/'),
-      name,
-      kind,
-      ext: ext.toLowerCase(),
-      size: st.size,
-      taken: Math.round(meta.taken),
-      added: Date.now(),
-      ar: meta.w && meta.h ? +(meta.w / meta.h).toFixed(4) : (kind === 'video' ? 1.7778 : 1.3333),
-      hash,
-    };
-    for (const k of ['w', 'h', 'duration', 'camera', 'gps']) if (meta[k] !== undefined) item[k] = meta[k];
-    if (kind === 'photo' && /^screen ?shot|^screenshot|^capture/i.test(name) && !meta.camera) item.screenshot = true;
+    const item = makeItem({ root: this.root, dest, name, kind, st, meta, hash });
     this.db.items.push(item);
     this.byId.set(item.id, item);
     this.hashes.add(hash);

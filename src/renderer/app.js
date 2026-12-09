@@ -1804,6 +1804,22 @@ function load(snap) {
   render({ scroll: 'bottom' });
 }
 
+// What to tell the person when the library index had to be recovered. Stays up until they close it.
+function indexNote(snap) {
+  const n = (x) => x.toLocaleString();
+  const unreadable = snap.skipped ? ` ${n(snap.skipped)} file${snap.skipped === 1 ? '' : 's'} couldn’t be read.` : '';
+  if (snap.restored) {
+    const r = snap.restored;
+    const when = new Date(r.time).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+    const found = r.reconciled ? ` ${n(r.reconciled)} newer photo${r.reconciled === 1 ? ' was' : 's were'} found in your library and added.` : '';
+    const state = r.missing ? `${n(r.items - r.missing)} photos are there. ${n(r.missing)} couldn’t be found on disk.` : `All ${n(r.items)} photos are there.`;
+    return `Your library index was damaged, so Lightbox restored it from ${when}. ${state}${found}${unreadable}`;
+  }
+  if (snap.rebuilt) return `Your library index was damaged, so Lightbox rebuilt it from your photos. All ${n(snap.rebuilt)} are there. Albums need setting up again.${unreadable}`;
+  if (snap.damaged) return 'Your library index couldn’t be read, and there were no photos to rebuild it from, so Lightbox started a fresh one. The old one was kept next to it as a copy.';
+  return null;
+}
+
 // Shown instead of the library when it can't be opened: a drive that isn't plugged in, or a
 // settings file that couldn't be read. The window always opens, so there's always a way out.
 function showLibraryError(err) {
@@ -1850,7 +1866,8 @@ async function start(first) {
   loaded = true;
   applySmart(sm);
   scroller.focus();
-  if (snap.damaged) toast('Your library index couldn’t be read, so Lightbox started a fresh one. The old one was kept next to it as a copy.', 'OK', () => {}, 0);
+  const note = indexNote(snap);
+  if (note) toast(note, 'OK', () => {}, 0);
 }
 start();
 
