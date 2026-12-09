@@ -573,10 +573,31 @@ async function exportItems(ids) {
   toast(parts.join(' · '), null, null, r.failed ? 8000 : 4500);
 }
 
+// A short, quiet "tik" when something is deleted. Made on the fly, so there is no sound file.
+let audio = null;
+function tick() {
+  if (localStorage.sounds === '0') return;
+  try {
+    audio ||= new AudioContext();
+    const t = audio.currentTime;
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(1900, t);
+    o.frequency.exponentialRampToValueAtTime(900, t + 0.04);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.12, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+    o.connect(g).connect(audio.destination);
+    o.start(t);
+    o.stop(t + 0.07);
+  } catch { /* no sound device: stay quiet */ }
+}
+
 async function removeItems(ids) {
   if (S.view === 'hidden') return vaultRemove(ids);
   if (S.view === 'deleted') return purge(ids);
   await window.lb.update(ids, { deleted: Date.now() });
+  tick();
   toast(`Moved ${ids.length === 1 ? '1 item' : ids.length + ' items'} to Recently Deleted`, 'Undo', () => window.lb.update(ids, { deleted: null }));
 }
 
@@ -585,6 +606,7 @@ async function purge(ids) {
     'They leave your library. The original files go to the Windows Recycle Bin.', 'Delete');
   if (!ok) return;
   const r = await window.lb.purge(ids);
+  if ((r?.failed?.length || 0) < ids.length) tick();
   if (!r?.failed?.length) return;
   const n = r.failed.length;
   const again = await confirmBox(`Couldn’t move ${n === 1 ? 'this file' : n + ' files'} to the Recycle Bin`,
@@ -597,7 +619,7 @@ async function purge(ids) {
 async function vaultRemove(ids) {
   const ok = await confirmBox(`Delete ${ids.length === 1 ? 'this hidden item' : ids.length + ' hidden items'}?`,
     'Hidden items are encrypted, so they can’t go to the Recycle Bin. This can’t be undone.', 'Delete');
-  if (ok) applyVault(await window.lb.vaultRemove(ids));
+  if (ok) { applyVault(await window.lb.vaultRemove(ids)); tick(); }
 }
 
 async function hide(ids) {
@@ -1419,6 +1441,7 @@ $('#cards').addEventListener('click', async e => {
     if (!ids.length) return;
     if (ids.length === g.ids.length && !(await confirmBox('Delete every photo in this group?', 'None of them is marked to keep.', 'Delete All'))) return;
     await window.lb.update(ids, { deleted: Date.now() });
+    tick();
     toast(`Moved ${ids.length} to Recently Deleted`, 'Undo', () => window.lb.update(ids, { deleted: null }));
   }
 });
@@ -2061,3 +2084,30 @@ start();
 const applyTheme = (t) => document.documentElement.classList.toggle('glass', !!t?.glass);
 window.lb.theme().then(applyTheme);
 window.lb.onTheme(applyTheme);
+
+// ---------------------------------------------------------------- sidebar hover
+
+// One soft highlight that glides from row to row as the mouse moves, instead of each row
+// lighting up on its own.
+function hoverGlide(box) {
+  const pill = document.createElement('div');
+  pill.className = 'hover-pill';
+  box.prepend(pill);
+  let shown = false;
+  box.addEventListener('mouseover', (e) => {
+    const row = e.target.closest('.nav');
+    if (!row || !box.contains(row) || row.hidden) return;
+    if (!shown) pill.classList.add('jump'); // appear in place, don't slide in from the last spot
+    // Measured against the box, so rows inside album or device lists line up too.
+    const r = row.getBoundingClientRect(), b = box.getBoundingClientRect();
+    pill.style.transform = `translateY(${r.top - b.top + box.scrollTop}px)`;
+    pill.style.height = r.height + 'px';
+    pill.style.left = (r.left - b.left) + 'px';
+    pill.style.width = r.width + 'px';
+    pill.classList.add('on');
+    if (!shown) { pill.offsetWidth; pill.classList.remove('jump'); shown = true; }
+  });
+  box.addEventListener('mouseleave', () => { pill.classList.remove('on'); shown = false; });
+}
+hoverGlide($('#nav'));
+hoverGlide($('#side-foot'));

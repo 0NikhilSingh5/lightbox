@@ -70,6 +70,16 @@ svg.i { width: 18px; height: 18px; flex: none; display: block; }
 .nav span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav em { font-style: normal; font-size: 11.5px; color: var(--fg-3); }
 .nav:hover { background: var(--hover); }
+/* The sidebar's gliding hover (see hoverGlide). The rows themselves don't light up there. */
+#nav, #side-foot { position: relative; }
+#nav .nav:hover, #side-foot .nav:hover { background: transparent; }
+#nav .nav.on:hover { background: rgba(242, 154, 31, .2); }
+.hover-pill { position: absolute; top: 0; left: 0; height: 32px; border-radius: 7px; background: var(--hover); opacity: 0; pointer-events: none; z-index: 0;
+  transition: transform .2s cubic-bezier(.2, .8, .2, 1), height .2s cubic-bezier(.2, .8, .2, 1), opacity .15s; }
+.hover-pill.on { opacity: 1; }
+.hover-pill.jump { transition: opacity .15s; }
+#nav .nav, #side-foot .nav, #nav .sec { z-index: 1; }
+@media (prefers-reduced-motion: reduce) { .hover-pill { transition: opacity .1s; } }
 .nav.on { background: rgba(242, 154, 31, .2); }
 .nav.on svg.i { color: var(--accent); }
 .nav.drop-target { background: rgba(242, 154, 31, .35); }
