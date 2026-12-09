@@ -88,7 +88,7 @@ const urls = {
 // ---------------------------------------------------------------- lists for each view
 
 // A part of a group (a Live Photo's clip, a RAW next to its JPEG) is not a tile of its own.
-const isPart = (i) => !!(i.liveOf || i.rawOf);
+const isPart = (i) => !!(i.liveOf || i.rawOf || i.burstOf);
 const isShown = (i) => !i.deleted && !isPart(i);
 const byTaken = (a, b) => a.taken - b.taken;
 
@@ -191,6 +191,7 @@ const grid = new Grid(scroller, $('#canvas'), {
     if (e.fav) h += `<div class="b bl">${icon('heartFill')}</div>`;
     if (e.live) h += `<div class="b tl">${icon('live')}</div>`;
     if (e.raw) h += `<div class="b tl tag">RAW + JPEG</div>`;
+    if (e.burst) h += `<div class="b tl tag">Burst · ${e.burst.length + 1}</div>`;
     if (S.view === 'deleted') {
       const left = Math.max(0, Math.ceil((e.deleted + TRASH_DAYS * DAY - Date.now()) / DAY));
       h += `<div class="b br">${left} day${left === 1 ? '' : 's'}</div>`;
@@ -218,6 +219,17 @@ const viewer = new Viewer({
   mediaUrl: urls.media,
   liveUrl: urls.live,
   rawUrl: urls.raw,
+  burstItems: (it) => (it.burst || []).map(id => (isVault(it) ? S.vault.items : S.items).get(id)).filter(Boolean),
+  makeCover: async (id) => {
+    const cur = viewer.item;
+    if (!cur) return;
+    try {
+      if (isVault(cur)) applyVault(await window.lb.vaultBurstCover(id)); else await window.lb.burstCover(id);
+    } catch (e) { return toast('Couldn’t change the cover: ' + errText(e)); }
+    // The cover is a different item now, so the list under the viewer changes.
+    const next = (isVault(cur) ? S.vault.items : S.items).get(id);
+    if (next) viewer.replaceList(viewer.list.map(x => x.id === cur.id ? next : x), id);
+  },
   revealTile: (id) => {
     if (S.view === 'cleanup') return $(`.cl-tile[data-id="${id}"]`)?.getBoundingClientRect() || null;
     if (!grid.index.has(id)) return null;
@@ -834,7 +846,7 @@ function infoPanel(it, el) {
       <dt>Added</dt><dd>${it.added ? fmt.day(it.added) : '—'}</dd>
     </dl></div>
     <div class="grp"><dl>
-      <dt>Kind</dt><dd>${it.kind === 'video' ? 'Video' : it.live ? 'Live Photo' : it.raw ? 'Photo · RAW + JPEG' : 'Photo'} · ${esc((it.ext || (/\.[^.]+$/.exec(it.name || '') || [''])[0]).slice(1).toUpperCase())}</dd>
+      <dt>Kind</dt><dd>${it.kind === 'video' ? 'Video' : it.live ? 'Live Photo' : it.raw ? 'Photo · RAW + JPEG' : it.burst ? `Burst · ${it.burst.length + 1} photos` : 'Photo'} · ${esc((it.ext || (/\.[^.]+$/.exec(it.name || '') || [''])[0]).slice(1).toUpperCase())}</dd>
       ${it.w ? `<dt>Size</dt><dd>${it.w.toLocaleString()} × ${it.h.toLocaleString()} · ${(it.w * it.h / 1e6).toFixed(1)} MP</dd>` : ''}
       <dt>File</dt><dd>${fmt.size(it.size)}</dd>
       ${it.duration ? `<dt>Length</dt><dd>${fmt.dur(it.duration)}</dd>` : ''}

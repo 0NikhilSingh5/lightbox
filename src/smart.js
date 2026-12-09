@@ -310,7 +310,7 @@ class Smart extends EventEmitter {
   // ---- Clean Up: groups of copies and near-identical shots
 
   groups() {
-    const items = this.lib.db.items.filter(i => i.kind === 'photo' && !i.deleted && !i.liveOf && this.index.has(i.id))
+    const items = this.lib.db.items.filter(i => i.kind === 'photo' && !i.deleted && !i.liveOf && !i.burst && !i.burstOf && this.index.has(i.id))
       .sort((a, b) => a.taken - b.taken);
     const parent = new Map(items.map(i => [i.id, i.id]));
     const find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };

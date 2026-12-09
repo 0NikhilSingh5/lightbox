@@ -434,6 +434,16 @@ let adoptStarted = null; // the library this was already started for
 
 // Once per opened library, a few seconds after the window has it, so starting stays fast. If an
 // import is running, it waits for it to end instead of racing it. Only ever adds.
+// One-time read of iPhone burst ids in a library from before bursts (see Library.backfillBurstIds).
+// It waits for imports and carries on at the next start if it is stopped.
+function scanBursts(mine, tries) {
+  if (lib !== mine || mine.db.burstScan === 1) return;
+  mine.backfillBurstIds({ pause: () => !!busy }).then((r) => {
+    if (r.state === 'paused' && tries < 40 && !quitting) return setTimeout(() => scanBursts(mine, tries + 1), 30000);
+    if (r.state === 'done') logNote(`burst scan: looked at ${r.checked} Apple photos, found ${r.found} with a burst id, ${r.grouped} bursts grouped`);
+  }).catch((e) => logError('burst scan', e));
+}
+
 function scheduleAdopt() {
   if (!lib || adoptStarted === lib) return;
   const mine = adoptStarted = lib;
@@ -451,6 +461,7 @@ function scheduleAdopt() {
       }
       if (r.added) send('library:adopted', { added: r.added });
     } catch (e) { logError('adopt at start', e); }
+    scanBursts(mine, 0);
   };
   setTimeout(() => attempt(0), 4000);
 }
@@ -524,6 +535,8 @@ function ipc() {
   ipcMain.handle('vault:password', (_, oldPw, newPw) => vault.changePassword(oldPw, newPw, p => send('vault:progress', p)));
   ipcMain.handle('vault:hide', async (_, ids) => { await vault.hide(lib, ids, Library.isWebPhoto); return vaultState(); });
   ipcMain.handle('vault:unhide', async (_, ids) => { await vault.unhide(lib, ids); return vaultState(); });
+  ipcMain.handle('burst:cover', (_, id) => { if (typeof id === 'string') lib.setBurstCover(id); });
+  ipcMain.handle('vault:burst-cover', async (_, id) => { if (typeof id === 'string') await vault.setBurstCover(id); return vaultState(); });
   ipcMain.handle('vault:remove', async (_, ids) => { await vault.remove(lib, ids); return vaultState(); });
 
   // Import straight into Hidden. The files are encrypted from where they are: no plain copy is
@@ -596,9 +609,9 @@ function ipc() {
     const r = await dialog.showOpenDialog(win, { title: 'Export originals to', properties: ['openDirectory', 'createDirectory'] });
     if (r.canceled) return 0;
     let n = 0, failed = 0;
-    // A RAW + JPEG pair exports both files. A Live Photo exports the still, as before.
+    // A RAW + JPEG pair exports both files, a burst all its photos. A Live Photo exports the still, as before.
     const want = [];
-    for (const id of idList(ids)) { want.push(id); const r = lib.byId.get(id)?.raw; if (r) want.push(r); }
+    for (const id of idList(ids)) { const it = lib.byId.get(id); want.push(id); if (it?.raw) want.push(it.raw); if (it?.burst) want.push(...it.burst); }
     for (const id of want) {
       const it = lib.byId.get(id);
       if (!it) continue;
@@ -837,6 +850,7 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
+  if (lib) lib.scanStop = true;
   devices.stop(); watcher?.stop(); busy?.abort(); backups?.cancel(); smart?.stop(); lib?.abortCopy(); lib?.flushSync();
   // electron-updater also installs a downloaded update on a normal quit, without the Restart
   // button. So the same copy is made here, in one go. If it can't be made, the update waits.

@@ -17,7 +17,7 @@ const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 const { Readable, Transform } = require('stream');
 const snapshots = require('./snapshots');
-const { partsOf } = require('./groups');
+const { partsOf, makeCover } = require('./groups');
 
 const CHECK = 'lightbox-vault-v1';
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -373,6 +373,12 @@ class Vault {
     await this.saveIndex();
   }
 
+  // Makes a burst member the cover. The records are changed in place and the list is saved.
+  async setBurstCover(id) {
+    this.need();
+    if (makeCover((x) => this.items.find(i => i.id === x), id).length) await this.saveIndex();
+  }
+
   async updateItems(ids, patch) {
     this.need();
     for (const it of this.items) {
@@ -505,9 +511,9 @@ class Vault {
           tell();
         }
       }
-      // A RAW + JPEG folder shows as pairs in Hidden too: same rules as the library (same folder,
-      // same name, taken within 2 s). Only list fields change.
-      if (res.added && lib.pairRawJpeg(items).length) await this.saveIndex(key, items);
+      // RAW + JPEG pairs and bursts group in Hidden too, by the same rules as the library. Only list
+      // fields change.
+      if (res.added && lib.pairStacks(items).length) await this.saveIndex(key, items);
     } finally {
       this.importing = false;
     }
