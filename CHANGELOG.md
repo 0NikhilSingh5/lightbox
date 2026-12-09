@@ -4,6 +4,8 @@
 
 - In whole-photo view, badges like RAW + JPEG and the selection now sit on the photo itself, not in the empty space around it.
 - Switching between square tiles and whole photos now glides each photo into shape instead of jumping.
+- The sidebar's hover highlight now glides from row to row as you move the mouse.
+- A short, quiet tick when you delete something.
 
 ## 0.1.7
 
