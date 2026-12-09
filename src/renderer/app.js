@@ -1888,6 +1888,8 @@ function showChecked(r) {
   else toast(text + found, 'OK', () => {}, 12000);
 }
 window.lb.onLibraryChecked(showChecked);
+// Photos an interrupted import left behind were found and added. One quiet line.
+window.lb.onAdopted(r => toast(`Found ${r.added.toLocaleString()} photo${r.added === 1 ? '' : 's'} from an import that didn’t finish.`, 'OK', () => {}, 8000));
 
 // What to tell the person when the library index had to be recovered. Stays up until they close it.
 function indexNote(snap) {

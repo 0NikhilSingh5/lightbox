@@ -302,6 +302,51 @@ class Library extends EventEmitter {
     return out;
   }
 
+  // Photos that are in Originals but not in the index. They get there when the app is killed
+  // after a file is copied in and before the index is written (the index is saved right after an
+  // import, but a kill can still land in between). Adds them, and only adds. Nothing is moved,
+  // changed or removed.
+  //
+  // Left alone, and counted:
+  //   - a file whose content is already in the library, or is a hidden photo's (hiddenHashes). A
+  //     plaintext copy of a hidden photo that a failed delete left behind must not show up as
+  //     visible. Its hash is kept for exactly that.
+  //   - files that aren't photos or videos, .part files (they have no media extension), and
+  //     everything outside Originals (database, thumbnails, .vault): originalFiles() only reads
+  //     Originals and only media extensions.
+  // Stops, adding nothing more, if an import starts. Returns { added, items, hidden, duplicates, busy }.
+  async adoptUnlisted() {
+    const out = { added: 0, items: [], hidden: 0, duplicates: 0, busy: false };
+    if (this.importing) { out.busy = true; return out; }
+    const have = new Set(this.db.items.map(i => i.file.toLowerCase()));
+    const extra = (await this.originalFiles()).filter(f => !have.has(this.relOf(f).toLowerCase()));
+    const hiddenHashes = new Set(this.db.hiddenHashes || []);
+    for (let i = 0; i < extra.length; i += 6) {
+      const got = await Promise.all(extra.slice(i, i + 6).map(f => this.itemFromFile(f).catch(() => null)));
+      // Checked after the waiting, right before touching the index, so an import that began
+      // meanwhile can't be raced.
+      if (this.importing) { out.busy = true; break; }
+      for (const it of got) {
+        if (!it) continue;
+        if (this.hashes.has(it.hash)) { if (hiddenHashes.has(it.hash)) out.hidden++; else out.duplicates++; continue; }
+        if (this.byId.has(it.id) || this.db.items.some(x => x.file.toLowerCase() === it.file.toLowerCase())) continue;
+        this.db.items.push(it);
+        this.byId.set(it.id, it);
+        this.hashes.add(it.hash);
+        this.known.add(keyOf(it.name, it.size));
+        out.items.push(it);
+      }
+    }
+    out.added = out.items.length;
+    if (out.added) {
+      const hidden = this.pairLivePhotos(out.items);
+      await this.flush();
+      this.emit('added', out.items);
+      if (hidden.length) this.emit('changed', hidden);
+    }
+    return out;
+  }
+
   async itemFromFile(file) {
     const kind = kindOf(file);
     if (!kind) return null;

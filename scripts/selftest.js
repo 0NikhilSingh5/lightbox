@@ -165,6 +165,53 @@ async function run() {
   ok(result.restored && lib.db.items.length === 20 && result.missing === 0, 'after an update: restored to 20 photos, none missing');
   ok(fs.readFileSync(path.join(tmp, 'update-check.log'), 'utf8').trim().split('\n').length === 1, 'after an update: one line in the log');
 
+  // 8b. An import was killed after two files were copied in and before the index was written.
+  // On the next start they are added back. Only added: nothing is removed, and files that must
+  // not be adopted are left alone.
+  {
+    const cur = JSON.parse(fs.readFileSync(indexFile(), 'utf8'));
+    const keep = cur.items.slice(0, cur.items.length - 2);
+    fs.writeFileSync(indexFile(), JSON.stringify({ ...cur, items: keep }));
+    lib = await open();
+    ok(lib.db.items.length === 18 && !lib.restored && !lib.rebuilt, 'killed import: the index opens listing 18, two files are only in Originals');
+    const half = path.join(originals, '2024', 'half-copied.jpg.part'), note = path.join(originals, '2024', 'notes.txt');
+    fs.mkdirSync(path.dirname(half), { recursive: true });
+    fs.writeFileSync(half, 'cut off'); fs.writeFileSync(note, 'not a photo');
+    remember();
+    const r = await lib.adoptUnlisted();
+    ok(r.added === 2 && lib.db.items.length === 20 && lib.byId.size === 20, 'killed import: the 2 files are added back on open (added ' + r.added + ')');
+    ok(JSON.parse(fs.readFileSync(indexFile(), 'utf8')).items.length === 20, 'killed import: and the index is saved');
+    ok(fs.existsSync(half) && fs.existsSync(note) && !lib.db.items.some(i => /\.part$|\.txt$/.test(i.name)), 'a .part file and a text file are left alone, not adopted');
+    ok((await lib.adoptUnlisted()).added === 0, 'running it again adds nothing');
+    nothingLost('after adopting');
+
+    // A copy of a hidden photo that a failed delete left behind must not show up as visible.
+    const [extra] = await makePhotos(path.join(srcDir, 'extra'), 30, 31);
+    const leftover = path.join(originals, '2024', 'hidden-leftover.jpg');
+    fs.copyFileSync(extra, leftover);
+    lib.db.hiddenHashes = [(await lib.itemFromFile(leftover)).hash];
+    lib.buildMaps(); // as open() does, so the hidden hash is known
+    // An identical copy of a photo that is already listed is a duplicate, not a new photo.
+    const dup = path.join(originals, '2024', 'copy-of-listed.jpg');
+    fs.copyFileSync(lib.originalPath(lib.db.items[0]), dup);
+    remember();
+    const h = await lib.adoptUnlisted();
+    ok(h.added === 0 && h.hidden === 1 && h.duplicates === 1 && lib.db.items.length === 20, 'the leftover copy of a hidden photo and a duplicate are counted and not added');
+    ok(fs.existsSync(leftover) && fs.existsSync(dup), 'and neither is deleted');
+
+    // An import in progress: wait, add nothing.
+    fs.rmSync(leftover); fs.rmSync(dup); everSeen.delete(path.relative(root, leftover)); everSeen.delete(path.relative(root, dup));
+    const cur2 = JSON.parse(fs.readFileSync(indexFile(), 'utf8'));
+    fs.writeFileSync(indexFile(), JSON.stringify({ ...cur2, items: cur2.items.slice(0, 19) }));
+    lib = await open();
+    lib.importing = { total: 1 };
+    const busyRun = await lib.adoptUnlisted();
+    ok(busyRun.busy && busyRun.added === 0 && lib.db.items.length === 19, 'while an import is running: nothing is adopted');
+    lib.importing = null;
+    ok((await lib.adoptUnlisted()).added === 1 && lib.db.items.length === 20, 'when it has ended: the missing file is adopted');
+    nothingLost('after adopting with an import running');
+  }
+
   // 9. A file that is really gone is reported, and its entry is never removed.
   const victim = lib.db.items[7];
   fs.rmSync(lib.originalPath(victim));
