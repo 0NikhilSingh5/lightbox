@@ -16,6 +16,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 const { Readable, Transform } = require('stream');
+const snapshots = require('./snapshots');
 
 const CHECK = 'lightbox-vault-v1';
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -58,6 +59,7 @@ class Vault {
     this.key = null;
     this.items = [];
     this.fails = 0; // wrong passwords in a row: each one waits a little longer
+    this.recovered = null; // set when the list of hidden items was brought back from a saved copy
   }
 
   get exists() { return fs.existsSync(path.join(this.dir, 'meta.json')); }
@@ -69,6 +71,11 @@ class Vault {
 
   async setup(password) {
     if (this.exists) throw new Error('Hidden is already set up.');
+    // meta.json is gone but the rest is here. Setting up again would write a new empty list over
+    // the real one and leave every hidden file without a name.
+    if (fs.existsSync(path.join(this.dir, 'index.enc')) || this.hasFiles()) {
+      throw Object.assign(new Error('Hidden’s settings file is missing, so it can’t be set up again without losing your hidden photos. Nothing was changed.'), { code: 'EVAULTMETA' });
+    }
     if (tooShort(password)) throw new Error(`Use at least ${MIN_PASSWORD} characters.`);
     for (const d of ['files', 'thumbs', 'previews']) await fsp.mkdir(path.join(this.dir, d), { recursive: true });
     const salt = crypto.randomBytes(16);
@@ -83,17 +90,74 @@ class Vault {
 
   async unlock(password) {
     if (this.fails) await sleep(Math.min(this.fails * 600, 5000));
-    const meta = JSON.parse(await fsp.readFile(path.join(this.dir, 'meta.json'), 'utf8'));
+    // meta.json holds the salt and the password check. If it's damaged there is no way to tell a
+    // right password from a wrong one, and it is never rebuilt or taken from a copy: an old copy
+    // after a password change would lock the person out. So stop and say so.
+    let meta;
+    try {
+      meta = JSON.parse(await fsp.readFile(path.join(this.dir, 'meta.json'), 'utf8'));
+      if (typeof meta?.salt !== 'string' || typeof meta?.check !== 'string') throw new Error('incomplete');
+    } catch {
+      throw Object.assign(new Error('Hidden’s settings file is damaged, so the password can’t be checked. Nothing was changed, and your hidden photos are still on disk.'), { code: 'EVAULTMETA' });
+    }
     const key = await this.derive(String(password), Buffer.from(meta.salt, 'base64'));
     let ok = false;
     try { ok = gcmOpen(key, Buffer.from(meta.check, 'base64')).toString() === CHECK; } catch { ok = false; }
     if (!ok) { this.fails++; return false; }
     this.fails = 0;
     await this.finishRekey(meta);
+    this.recovered = null;
+    let items;
+    try { items = await this.readIndex(key); } catch (e) {
+      // No list at all is only normal for a vault with nothing in it.
+      if (e.code === 'ENOENT' && !this.hasFiles()) items = [];
+      // Otherwise the list can't be read, though the password is right. Try the saved copies.
+      else items = await this.recoverIndex(key, e);
+    }
     this.key = key;
-    try { this.items = JSON.parse(gcmOpen(key, await fsp.readFile(path.join(this.dir, 'index.enc'))).toString()); }
-    catch (e) { if (e.code === 'ENOENT') this.items = []; else throw e; }
+    this.items = items;
     return true;
+  }
+
+  hasFiles() {
+    try { return fs.readdirSync(path.join(this.dir, 'files')).length > 0; } catch { return false; }
+  }
+
+  // The hidden items' list, decrypted with `key`. Throws if it can't be read or isn't a list.
+  async readIndex(key, file = path.join(this.dir, 'index.enc')) {
+    const items = JSON.parse(gcmOpen(key, await fsp.readFile(file)).toString());
+    if (!Array.isArray(items)) throw new Error('not a list');
+    return items;
+  }
+
+  // The password is right (it was checked against meta.json), but index.enc can't be read or
+  // decrypted. Look for the newest saved copy of it that opens with this same key. A copy made
+  // before a password change was sealed with the old key, so it doesn't open and is skipped.
+  //
+  // Only index.enc is ever replaced, and only after a copy of the damaged one is kept next to it.
+  // meta.json and the hidden files are not touched. Files the restored list doesn't name (hidden
+  // after that copy was made) are counted, not deleted.
+  async recoverIndex(key, cause) {
+    const root = path.dirname(this.dir);
+    const dir = snapshots.dirOf(root);
+    for (const n of snapshots.names(root)) {
+      const file = path.join(dir, n.name.replace(/\.json$/, '') + '.vault-index.enc');
+      let items;
+      try { items = await this.readIndex(key, file); } catch { continue; }
+      const broken = path.join(this.dir, 'index.enc');
+      if (fs.existsSync(broken)) await fsp.copyFile(broken, broken + '.broken-' + Date.now());
+      await writeAtomic(broken, await fsp.readFile(file)); // the copy's own bytes, as they were sealed
+      const named = new Set(items.map(i => i.id));
+      let onDisk = [];
+      try { onDisk = fs.readdirSync(path.join(this.dir, 'files')).filter(f => !f.endsWith('.re') && !f.endsWith('.tmp')); } catch { /* none */ }
+      this.recovered = {
+        from: n.name, time: n.time, items: items.length,
+        unlisted: onDisk.filter(f => !named.has(f)).length,        // hidden after that copy: still safe on disk
+        noFile: items.filter(i => !onDisk.includes(i.id)).length,  // listed, but the file is gone
+      };
+      return items;
+    }
+    throw Object.assign(new Error('Hidden’s list of photos can’t be read, and no saved copy of it matches your password. Nothing was changed, and your hidden photos are still on disk.'), { code: 'EVAULTINDEX', cause });
   }
 
   // Files are encrypted with the password's key, so a new password means re-encrypting them all.
