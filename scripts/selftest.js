@@ -203,6 +203,92 @@ async function run() {
   const d4 = await lib.importFiles([fileC], { move: false, label: 'selftest' });
   ok(d4.added === 1 && fs.existsSync(fileC), 'a photo whose library copy is missing is imported, not treated as a duplicate');
 
+  // 11. Hidden. Its list (.vault/index.enc) is encrypted and can be damaged like the main one.
+  // It comes back from a saved copy only if the password is right AND the copy opens with that
+  // same password. A wrong password, or a copy from before a password change, restores nothing.
+  // meta.json is never rebuilt, and no file in .vault is ever deleted. This runs in its own small
+  // library, because hiding moves a photo into the vault on purpose.
+  {
+    const { Vault } = require(path.join(SRC, 'vault.js'));
+    const vroot = path.join(tmp, 'Vault Library.lightbox');
+    const vlib = new Library(vroot); await vlib.open();
+    const vphotos = await makePhotos(path.join(srcDir, 'vault'), 40, 43);
+    await vlib.importFiles(vphotos, { move: false, label: 'selftest' });
+    const vid = vlib.db.items.map(i => i.id);
+    const vdir = path.join(vroot, '.vault');
+    const idx = path.join(vdir, 'index.enc'), meta = path.join(vdir, 'meta.json');
+    const PW = 'correct horse battery', PW2 = 'another long password';
+    const bytes = f => fs.readFileSync(f);
+    const vfiles = () => fs.readdirSync(path.join(vdir, 'files')).sort();
+    const asError = async (fn) => { try { await fn(); return null; } catch (e) { return e; } };
+
+    let v = new Vault(vroot);
+    await v.setup(PW);
+    await v.hide(vlib, [vid[0], vid[1]], Library.isWebPhoto);
+    await vlib.flush();
+    snapshots.snapshotNow(vlib, 'daily');
+    ok(fs.readdirSync(snapshots.dirOf(vroot)).some(f => f.endsWith('.vault-index.enc')), 'hidden: the saved copy includes the hidden list, still encrypted');
+    await v.hide(vlib, [vid[2]], Library.isWebPhoto);   // hidden after the copy was made
+    v.lock();
+    const metaBefore = bytes(meta);
+    ok(vfiles().length === 3, 'hidden: 3 hidden files in the vault');
+
+    // A wrong password restores nothing, even though a good copy exists.
+    fs.writeFileSync(idx, 'damaged list, not encrypted data');
+    const damaged = bytes(idx);
+    v = new Vault(vroot);
+    ok(await v.unlock('not the password') === false && bytes(idx).equals(damaged), 'hidden: a wrong password restores nothing and changes nothing');
+    ok(!fs.readdirSync(vdir).some(f => f.includes('.broken-')), 'hidden: a wrong password leaves no extra files');
+
+    // The right password brings the list back from the copy.
+    v = new Vault(vroot);
+    ok(await v.unlock(PW) === true && v.items.length === 2, 'hidden: damaged list + right password: restored from the saved copy (2 items)');
+    ok(v.recovered && v.recovered.items === 2 && v.recovered.unlisted === 1 && v.recovered.noFile === 0, 'hidden: the 1 file hidden after the copy is reported, not deleted (unlisted ' + v.recovered?.unlisted + ')');
+    ok(vfiles().length === 3, 'hidden: every hidden file is still there');
+    ok(bytes(meta).equals(metaBefore), 'hidden: meta.json was not touched');
+    const kept = fs.readdirSync(vdir).filter(f => f.startsWith('index.enc.broken-'));
+    ok(kept.length === 1 && bytes(path.join(vdir, kept[0])).equals(damaged), 'hidden: the damaged list was kept as a copy next to it');
+    v.lock(); v = new Vault(vroot);
+    ok(await v.unlock(PW) === true && v.items.length === 2 && !v.recovered, 'hidden: afterwards it opens normally, with the restored list saved');
+    ok(await (async () => { const f = await v.decryptToBuffer(v.fileOf(vid[0])); return f.length > 100; })(), 'hidden: a hidden photo still decrypts');
+
+    // After a password change, a copy sealed with the old password must not be used.
+    await v.changePassword(PW, PW2);
+    v.lock();
+    fs.writeFileSync(idx, 'damaged again');
+    const damaged2 = bytes(idx), metaAfterChange = bytes(meta);
+    v = new Vault(vroot);
+    let e1 = await asError(() => v.unlock(PW2));
+    ok(e1 && e1.code === 'EVAULTINDEX' && !v.unlocked, 'hidden: only an old-password copy exists: nothing is restored, and it says so');
+    ok(bytes(idx).equals(damaged2) && bytes(meta).equals(metaAfterChange), 'hidden: and nothing was changed');
+    // A copy made after the change does open with the new password.
+    v.lock();
+    const sdir = snapshots.dirOf(vroot);
+    const fresh = path.join(sdir, 'manual-29990101-000000');
+    // make a list sealed with the new key by saving it through a vault that already has the key
+    const k = await new Vault(vroot).derive(PW2, Buffer.from(JSON.parse(bytes(meta).toString()).salt, 'base64'));
+    const tv = new Vault(vroot); tv.key = k; tv.items = [{ id: vid[0], name: 'x' }]; await tv.saveIndex();
+    fs.copyFileSync(idx, fresh + '.vault-index.enc'); fs.writeFileSync(fresh + '.json', fs.readFileSync(vlib.dbFile));
+    fs.writeFileSync(idx, 'damaged a third time');
+    v = new Vault(vroot);
+    ok(await v.unlock(PW2) === true && v.recovered && /^manual-/.test(v.recovered.from), 'hidden: a copy made after the password change is used (newest that opens)');
+    ok(await v.unlock('wrong again') === false, 'hidden: a wrong password is still refused after all this');
+    v.lock();
+
+    // A damaged meta.json stops everything. It is never rebuilt or taken from a copy.
+    const goodMeta = bytes(meta);
+    fs.writeFileSync(meta, '{ not json');
+    const brokenMeta = bytes(meta);
+    v = new Vault(vroot);
+    const e2 = await asError(() => v.unlock(PW2));
+    ok(e2 && e2.code === 'EVAULTMETA' && bytes(meta).equals(brokenMeta), 'hidden: damaged meta.json: stops with a clear message, and meta.json is left as it was');
+    fs.rmSync(meta);
+    const e3 = await asError(() => new Vault(vroot).setup('a brand new password'));
+    ok(e3 && e3.code === 'EVAULTMETA' && !fs.existsSync(meta) && vfiles().length === 3, 'hidden: with meta.json missing, Hidden cannot be set up over the top of the hidden files');
+    fs.writeFileSync(meta, goodMeta);
+    ok(vfiles().length === 3, 'hidden: no hidden file was removed at any point');
+  }
+
   nothingLost('at the end');
 }
 

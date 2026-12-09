@@ -479,7 +479,15 @@ function ipc() {
   const vaultState = () => vault ? { exists: vault.exists, unlocked: vault.unlocked, items: vault.unlocked ? vault.items : [] } : { exists: false, unlocked: false, items: [] };
   ipcMain.handle('vault:state', vaultState);
   ipcMain.handle('vault:setup', async (_, pw) => { await vault.setup(pw); return vaultState(); });
-  ipcMain.handle('vault:unlock', async (_, pw) => { const ok = await vault.unlock(pw); return { ok, ...vaultState() }; });
+  ipcMain.handle('vault:unlock', async (_, pw) => {
+    const ok = await vault.unlock(pw);
+    if (ok && vault.recovered) {
+      const r = vault.recovered;
+      try { fs.appendFileSync(path.join(app.getPath('userData'), 'lightbox.log'), `${new Date().toISOString()} Hidden: list restored from ${r.from} (${r.items} items, ${r.unlisted} files not in it, ${r.noFile} listed without a file)
+`); } catch { /* nowhere to write */ }
+    }
+    return { ok, recovered: ok ? vault.recovered : null, ...vaultState() };
+  });
   ipcMain.handle('vault:lock', () => { vault.lock(); return vaultState(); });
   ipcMain.handle('vault:password', (_, oldPw, newPw) => vault.changePassword(oldPw, newPw, p => send('vault:progress', p)));
   ipcMain.handle('vault:hide', async (_, ids) => { await vault.hide(lib, ids, Library.isWebPhoto); return vaultState(); });

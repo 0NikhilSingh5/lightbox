@@ -947,6 +947,17 @@ function applyVault(state) {
   else $('#hidden-state').innerHTML = S.vault.exists ? icon(S.vault.unlocked ? 'unlock' : 'lock') : '';
 }
 
+// Hidden's list was damaged and came back from a saved copy. Stays up until closed.
+function noteVaultRecovered(r) {
+  const v = r.recovered;
+  if (!v) return;
+  const when = new Date(v.time).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+  const extra = [];
+  if (v.unlisted) extra.push(`${v.unlisted.toLocaleString()} hidden after that can’t be listed, but ${v.unlisted === 1 ? 'is' : 'are'} still safe on disk`);
+  if (v.noFile) extra.push(`${v.noFile.toLocaleString()} listed ${v.noFile === 1 ? 'has' : 'have'} no file`);
+  toast(`Hidden’s list was damaged, so Lightbox restored it from ${when}. ${v.items.toLocaleString()} item${v.items === 1 ? '' : 's'}${extra.length ? '. ' + extra.join('. ') : ''}.`, 'OK', () => {}, 0);
+}
+
 function renderLock() {
   $('#cards').hidden = true;
   $('#canvas').hidden = true;
@@ -978,9 +989,11 @@ function renderLock() {
     $('#pw1').focus();
     $('#lockform').onsubmit = async (ev) => {
       ev.preventDefault();
-      const r = await window.lb.vaultUnlock($('#pw1').value);
+      let r;
+      try { r = await window.lb.vaultUnlock($('#pw1').value); } catch (err) { return lockErr(errText(err)); } // the list or settings are damaged: nothing was changed
       if (!r.ok) { $('#pw1').value = ''; return lockErr('Wrong password.'); }
       applyVault(r);
+      noteVaultRecovered(r);
       setView('hidden', { scroll: 'bottom' });
     };
   }
@@ -1021,9 +1034,11 @@ function passwordBox(title, text, isNew) {
         if (a !== $('#m-p2').value) return ($('#m-err').textContent = 'The two passwords don’t match.');
         closeModal(); return res(a);
       }
-      const r = await window.lb.vaultUnlock(a);
+      let r;
+      try { r = await window.lb.vaultUnlock(a); } catch (err) { $('#m-err').textContent = errText(err); return; }
       if (!r.ok) { $('#m-err').textContent = 'Wrong password.'; $('#m-p1').value = ''; return; }
       applyVault(r);
+      noteVaultRecovered(r);
       closeModal(); res(a);
     };
   });
