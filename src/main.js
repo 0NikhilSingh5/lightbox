@@ -6,6 +6,7 @@ const { Readable } = require('stream');
 const { Library, kindOf } = require('./library');
 const snapshots = require('./snapshots');
 const updatePrep = require('./updateprep');
+const updateCheck = require('./updatecheck');
 const { unsafeLocation, WHY } = require('./location');
 const { Vault } = require('./vault');
 const { DeviceWatcher, listPhone, copyFromPhone } = require('./devices');
@@ -399,6 +400,29 @@ function kickPending() {
   if (pendingAdd.size && !addTimer) addTimer = setTimeout(runPending, 800);
 }
 
+// ---- after an update: is the library all there?
+
+let checkResult = null; // what the window is told, once
+
+// On the first run of a version. The quick part (going back to the copy from before the update if
+// the index came up short) finishes before the window opens. Looking for every original runs in
+// the background and the window hears about it when it's done.
+async function checkAfterUpdate() {
+  const version = app.getVersion();
+  if (!lib || !updateCheck.isNewVersion(config, version)) return;
+  const checking = lib;
+  const step1 = await updateCheck.afterUpdate({ lib: checking, config, version });
+  saveConfig(); // the numbers saved before the update are used up
+  updateCheck.scan({ lib: checking, step1, logFile: path.join(app.getPath('userData'), 'update-check.log') })
+    .then(result => {
+      config.lastRunVersion = version;
+      saveConfig();
+      checkResult = result;
+      if (rendererReady) send('library:checked', result);
+    })
+    .catch(e => logError('library check after update', e));
+}
+
 // ---- before an update installs
 
 let preparedFor = null; // the update version the library has already been saved and checked for
@@ -434,7 +458,7 @@ function ipc() {
   ipcMain.handle('lib:get', () => {
     if (lib) { rendererReady = true; kickPending(); }
     if (!lib) return { error: libError || { message: 'The library isn’t open.' }, items: [], albums: [], devices: devices.devices };
-    return { ...lib.snapshot(), devices: devices.devices, importing: lib.importing, damaged: lib.damaged || null, restored: lib.restored, rebuilt: lib.rebuilt, skipped: lib.skipped || 0, configBroken };
+    return { ...lib.snapshot(), devices: devices.devices, importing: lib.importing, damaged: lib.damaged || null, restored: lib.restored, rebuilt: lib.rebuilt, skipped: lib.skipped || 0, check: checkResult, configBroken };
   });
   // From the "can't open your library" screen.
   ipcMain.handle('library:retry', async () => {
@@ -701,6 +725,7 @@ app.whenReady().then(async () => {
         : 'Lightbox couldn’t open your library: ' + e.message };
     }
   }
+  await checkAfterUpdate().catch(e => logError('library check after update', e));
   watcher = new Watcher(config, saveConfig, lib);
   watcher.on('found', p => send('watch:found', p));
   if (lib) watcher.start();

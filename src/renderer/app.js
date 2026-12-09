@@ -1870,6 +1870,25 @@ function load(snap) {
   render({ scroll: 'bottom' });
 }
 
+// After an update: the library was checked. Once, when the window opens or when the check ends.
+let checkedShown = false;
+function showChecked(r) {
+  if (!r || r.quiet || checkedShown) return;
+  checkedShown = true;
+  const n = (x) => x.toLocaleString();
+  const head = `Updated to Lightbox ${r.to}.`;
+  const lost = r.missing ? `${n(r.missing)} couldn’t be found on disk` : '';
+  const text = r.restored
+    ? `${head} The library list came up short after the update, so Lightbox restored it from just before. ${n(r.items)} photos${lost ? `, ${lost}` : ', all there'}.`
+    : lost ? `${head} Your library is checked: ${n(r.items)} photos, but ${lost}.`
+      : `${head} Your library is checked: ${n(r.items)} photos, all there.`;
+  const found = r.adopted ? ` ${n(r.adopted)} photo${r.adopted === 1 ? ' that was' : 's that were'} missing from the list ${r.adopted === 1 ? 'was' : 'were'} found and added back.` : '';
+  // A list of the missing files is in update-check.log. It stays up until closed when something is missing.
+  if (r.missing) toast(text + found, 'Show List', () => window.lb.revealSource(r.log), 0);
+  else toast(text + found, 'OK', () => {}, 12000);
+}
+window.lb.onLibraryChecked(showChecked);
+
 // What to tell the person when the library index had to be recovered. Stays up until they close it.
 function indexNote(snap) {
   const n = (x) => x.toLocaleString();
@@ -1944,6 +1963,7 @@ async function start(first) {
   scroller.focus();
   const note = indexNote(snap);
   if (note) toast(note, 'OK', () => {}, 0);
+  showChecked(snap.check);
 }
 start();
 

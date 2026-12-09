@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('lb', {
   updateState: invoke('update:get'),
   updateCheck: invoke('update:check'),
   onUpdateState: on('update:state'),
+  onLibraryChecked: on('library:checked'),
   theme: invoke('theme:get'),
   setTheme: invoke('theme:set'),
   onTheme: on('theme'),
