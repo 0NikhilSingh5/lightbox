@@ -1,0 +1,40 @@
+name: Verify
+
+# Runs on every pull request to main, and on main itself. Make "verify" a required check in
+# the main ruleset, so nothing merges unless it passes.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Every file parses, and every call the window makes has a handler.
+      - run: npm run check
+      # The library self-test: imports, damaged index, restore, rebuild, and no original ever
+      # removed. Runs once scripts/selftest.js exists.
+      - name: Library self-test
+        run: |
+          if [ -f scripts/selftest.js ]; then npm run selftest; else echo "No self-test yet, skipping."; fi

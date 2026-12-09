@@ -74,7 +74,7 @@ Not there yet: iCloud-style sync, People and Pets, Places map, Memories, and pho
 
 Windows may say the app is unrecognised because it isn't code-signed yet. Click **More info**, then **Run anyway**.
 
-Lightbox updates itself. When a new version is out you get a Windows notification, and it installs next time you open the app.
+Lightbox updates itself. When a new version is out you get a Windows notification and a download icon at the bottom left of the sidebar. Click it to see what's new and restart, or it installs next time you open the app.
 
 Needs Windows 10 or 11, 64-bit. Smart search is off until you turn it on in Settings. Then it downloads its model (about 290 MB) from Hugging Face once, and uses any DirectX 12 graphics card, or the processor if there isn't one.
 

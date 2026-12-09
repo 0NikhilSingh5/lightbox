@@ -610,6 +610,8 @@ function ipc() {
   ipcMain.handle('library:reveal', () => shell.openPath(lib.root));
   ipcMain.handle('settings:get', () => ({ libraryPath: lib?.root || config.libraryPath, moveImports: config.moveImports !== false, version: app.getVersion(), update: updates.ready }));
   ipcMain.handle('update:install', () => updates.install());
+  ipcMain.handle('update:get', () => updates.state);
+  ipcMain.handle('update:check', () => updates.check());
   ipcMain.handle('theme:get', () => themeState());
   ipcMain.handle('theme:set', (_, p) => {
     if (['system', 'light', 'dark'].includes(p?.theme)) config.theme = p.theme;
@@ -661,6 +663,7 @@ app.whenReady().then(async () => {
   devices.start();
   createWindow();
   updates.on('ready', v => send('update:ready', v));
+  updates.on('state', s => send('update:state', s));
   updates.start();
 });
 
