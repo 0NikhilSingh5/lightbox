@@ -33,6 +33,10 @@ jobs:
           version=$(node -p "require('./package.json').version")
           [ "$TAG" = "v$version" ] || { echo "::error::Tag $TAG doesn't match version $version in package.json"; exit 1; }
       - run: npm ci
+      # The library self-test: imports, a damaged index, restore and rebuild, the checks around an
+      # update, and no original ever removed. It runs before the draft release is made, so a build
+      # that could lose photos is never published.
+      - run: npm run selftest
       # Make the release up front, as a draft. Left to electron-builder, its parallel uploads
       # can each create one, and the files end up split across two releases. A re-run reuses the
       # draft. GitHub writes the notes from the merged pull requests, under how to install.
