@@ -193,6 +193,30 @@ svg.i { width: 18px; height: 18px; flex: none; display: block; }
 .tile.ok img { opacity: 1; }
 .fit .tile { background: transparent; }
 .fit .tile img { object-fit: contain; }
+/* Once a thumbnail's shape is known (--ar, set when it loads), the picture is sized by hand
+   instead of object-fit, so square (cropped) and whole (fitted) can animate into each other.
+   Rotated tiles keep the old way. */
+.tile:is(.land, .port):not(.r90, .r270) img { position: absolute; object-fit: fill; }
+.tile.land:not(.r90, .r270) img { top: 0; height: 100%; width: calc(100% * var(--ar)); left: calc(50% - 50% * var(--ar)); }
+.tile.port:not(.r90, .r270) img { left: 0; width: 100%; height: calc(100% / var(--ar)); top: calc(50% - 50% / var(--ar)); }
+.fit .tile.land:not(.r90, .r270) img { left: 0; width: 100%; height: calc(100% / var(--ar)); top: calc(50% - 50% / var(--ar)); }
+.fit .tile.port:not(.r90, .r270) img { top: 0; height: 100%; width: calc(100% * var(--ar)); left: calc(50% - 50% * var(--ar)); }
+/* In whole-photo view the badges, the shade and the selection sit on the photo, not the tile.
+   --fx / --fy: the empty band left and right, or above and below, as a share of the tile. */
+.fit .tile.land:not(.r90, .r270) { --fx: 0%; --fy: calc(50% - 50% / var(--ar)); }
+.fit .tile.port:not(.r90, .r270) { --fx: calc(50% - 50% * var(--ar)); --fy: 0%; }
+.fit .tile .b.tl { left: calc(6px + var(--fx, 0%)); top: calc(5px + var(--fy, 0%)); }
+.fit .tile .b.tr { right: calc(6px + var(--fx, 0%)); top: calc(5px + var(--fy, 0%)); }
+.fit .tile .b.bl { left: calc(6px + var(--fx, 0%)); bottom: calc(5px + var(--fy, 0%)); }
+.fit .tile .b.br { right: calc(6px + var(--fx, 0%)); bottom: calc(5px + var(--fy, 0%)); }
+.fit .tile .check { right: calc(6px + var(--fx, 0%)); bottom: calc(6px + var(--fy, 0%)); }
+.fit .tile .shade { left: var(--fx, 0%); right: var(--fx, 0%); bottom: var(--fy, 0%); }
+.fit .tile::after { inset: var(--fy, 0%) var(--fx, 0%); }
+/* The square / whole switch: everything glides to its new place. */
+#canvas.morph .tile img { transition: opacity .25s, width .38s cubic-bezier(.2, .8, .2, 1), height .38s cubic-bezier(.2, .8, .2, 1), left .38s cubic-bezier(.2, .8, .2, 1), top .38s cubic-bezier(.2, .8, .2, 1); }
+#canvas.morph .tile .b, #canvas.morph .tile .check, #canvas.morph .tile .shade, #canvas.morph .tile::after { transition: left .38s cubic-bezier(.2, .8, .2, 1), right .38s cubic-bezier(.2, .8, .2, 1), top .38s cubic-bezier(.2, .8, .2, 1), bottom .38s cubic-bezier(.2, .8, .2, 1), inset .38s cubic-bezier(.2, .8, .2, 1); }
+#canvas.morph .tile { transition: background .38s; }
+@media (prefers-reduced-motion: reduce) { #canvas.morph .tile, #canvas.morph .tile * , #canvas.morph .tile::after { transition: none !important; } }
 .tile.r90 img, .tile.r270 img { object-fit: cover; }
 .tile.r90 img { transform: rotate(90deg); } .tile.r180 img { transform: rotate(180deg); } .tile.r270 img { transform: rotate(270deg); }
 .tile::after { content: ""; position: absolute; inset: 0; pointer-events: none; transition: box-shadow .12s, background .12s; }

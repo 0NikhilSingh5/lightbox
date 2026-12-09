@@ -137,7 +137,13 @@ export class Grid {
       const img = new Image();
       img.decoding = 'async';
       img.draggable = false;
-      img.onload = () => el.classList.add('ok');
+      img.onload = () => {
+        // The photo's shape, so whole-photo tiles can place the picture, its badges and the
+        // selection on the photo itself, and morph between square and whole.
+        const ar = img.naturalWidth / img.naturalHeight;
+        if (ar > 0 && Number.isFinite(ar)) { el.style.setProperty('--ar', ar); el.classList.add(ar >= 1 ? 'land' : 'port'); }
+        el.classList.add('ok');
+      };
       img.onerror = () => this.o.thumbError?.(e, el);
       img.src = url;
       el.prepend(img);
