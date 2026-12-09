@@ -1461,6 +1461,20 @@ const SECTIONS = [
 const row = (title, text, control = '') => `<div class="set"><div><b>${title}</b>${text ? `<small class="p">${text}</small>` : ''}</div>${control}</div>`;
 const card = (...rows) => `<div class="st-card">${rows.join('')}</div>`;
 
+// Settings › Updates: where the update stands, and Check Now.
+function updatesCard(st = S.settings) {
+  const u = S.update || { status: st.update ? 'ready' : 'idle', version: st.update };
+  const v = esc(u.version || '');
+  let text = 'You’re up to date. Updates download by themselves, and a download icon shows in the sidebar when one is ready.';
+  let btn = '<button class="btn" data-s="upd-check">Check Now</button>';
+  if (u.status === 'idle' && S.updChecked) text = 'You’re up to date. Checked just now.';
+  if (u.status === 'checking') { text = 'Checking…'; btn = '<button class="btn" disabled>Check Now</button>'; }
+  if (u.status === 'available' || u.status === 'downloading') { text = `Version ${v} is downloading · ${u.percent || 0}%`; btn = '<button class="btn" disabled>Check Now</button>'; }
+  if (u.status === 'ready') { text = `Version ${v} is ready. Restart to install it.`; btn = '<button class="btn primary" data-s="update">Restart to Update</button>'; }
+  if (u.status === 'error') text = 'Couldn’t check just now. Lightbox tries again by itself.';
+  return card(row(`Lightbox ${esc(st.version || '')}`, text, btn));
+}
+
 function settingsPane(id, st, theme) {
   const all = [...S.items.values()];
   const total = all.reduce((s, i) => s + (i.size || 0), 0);
@@ -1494,10 +1508,7 @@ function settingsPane(id, st, theme) {
     row('Hidden', S.vault.exists ? (S.vault.unlocked ? 'Unlocked. Locks after 5 minutes idle or when minimised.' : 'Locked.') : 'No password yet. You’ll set one the first time you hide something.',
       `<div class="st-btns">${S.vault.exists ? '<button class="btn" data-s="pw">Change Password…</button>' : ''}${S.vault.unlocked ? '<button class="btn" data-s="lock">Lock</button>' : ''}</div>`),
   ) + '<p class="st-note">Hidden items are encrypted. If you lose the password there’s no way to get them back.</p>';
-  if (id === 'updates') return card(
-    row(`Lightbox ${esc(st.version)}`, st.update ? `Version ${esc(st.update)} is ready. It installs next time you open Lightbox, or restart now.` : 'You’re up to date. Updates download by themselves, and you get a note when a new one is out.',
-      st.update ? '<button class="btn primary" data-s="update">Restart to Update</button>' : ''),
-  );
+  if (id === 'updates') return `<div id="upd-card">${updatesCard(st)}</div>`;
   if (id === 'shortcuts') return `<div class="st-card st-keys">${shortcutTable()}</div>`;
   if (id === 'help') return card(
     row('How Lightbox works', 'A short guide to every part of the app, in plain words.', '<button class="btn primary" data-s="help">Open Help</button>'),
@@ -1557,7 +1568,14 @@ async function openSettings(section) {
       } catch (err) { toast(errText(err), null, null, 8000); } // the current library stays open
     }
     if (s === 'pw') changePassword();
-    if (s === 'update') window.lb.updateInstall();
+    if (s === 'update') updateSheet(() => openSettings('updates'));
+    if (s === 'upd-check') {
+      S.updChecked = Date.now();
+      S.update = { ...S.update, status: 'checking' };
+      $('#upd-card').innerHTML = updatesCard();
+      await window.lb.updateCheck();
+      if ($('#upd-card')) $('#upd-card').innerHTML = updatesCard();
+    }
     if (s === 'help') help(null, () => openSettings('help'));
     if (s === 'smart') {
       const on = !e.target.classList.contains('on');
@@ -1715,7 +1733,53 @@ function changePassword() {
 $('#settings-btn').onclick = () => openSettings();
 // Tips opens Help at What's new. The dot shows after an update until Tips is opened once.
 $('#tips-btn').onclick = () => { $('.tips-dot').hidden = true; if (S.settings.version) localStorage.setItem('tipsSeen', S.settings.version); help('new'); };
-window.lb.onUpdate(v => toast(`Lightbox ${v} is ready`, 'Restart', () => window.lb.updateInstall(), 0));
+
+// The sidebar row for updates: hidden unless one is downloading or ready.
+function renderUpdate(s) {
+  S.update = s;
+  const btn = $('#update-btn');
+  const live = ['available', 'downloading', 'ready'].includes(s.status);
+  const ready = s.status === 'ready';
+  btn.hidden = !live;
+  btn.classList.toggle('ready', ready);
+  $('#u-text').textContent = ready ? 'Update ready' : 'Downloading update';
+  $('#u-bar').hidden = ready || !live;
+  $('#u-fill').style.width = (s.percent || 0) + '%';
+  $('.upd-dot').hidden = !ready;
+  const card = $('#upd-card');
+  if (card) card.innerHTML = updatesCard();
+  btn.title = ready ? `Lightbox ${s.version} is ready. Click to restart.` : `Downloading Lightbox ${s.version || ''} · ${s.percent || 0}%`;
+}
+window.lb.updateState().then(renderUpdate);
+window.lb.onUpdateState(renderUpdate);
+$('#update-btn').onclick = () => {
+  if (S.update?.status !== 'ready') return toast(`Still downloading · ${S.update?.percent || 0}%`);
+  updateSheet();
+};
+
+// The sheet: what's new, and a restart that saves and checks the library first.
+function updateSheet(back) {
+  const u = S.update;
+  const m = modal(`<h2>Lightbox ${esc(u.version || '')} is ready</h2>
+    <div class="upd-notes">${esc(u.notes || 'No notes for this one.')}</div>
+    <p>Your library is saved and checked before the update, and checked again after.</p>
+    <div class="upd-err" ${u.error ? '' : 'hidden'}>${esc(u.error || '')}</div>
+    <div class="row"><button class="btn" data-cancel>Later</button><button class="btn primary" data-ok>Restart Now</button></div>`);
+  const later = $('[data-cancel]', m), go = $('[data-ok]', m), err = $('.upd-err', m);
+  const leave = () => { closeModal(); back?.(); };
+  later.onclick = leave;
+  go.onclick = async () => {
+    go.disabled = later.disabled = true;
+    go.textContent = 'Saving your library…';
+    err.hidden = true;
+    let msg = null;
+    try { msg = await window.lb.updateInstall(); } catch (e) { msg = errText(e); }
+    later.disabled = false;
+    if (msg) { go.disabled = false; go.textContent = 'Try Again'; err.textContent = msg; err.hidden = false; }
+    else go.textContent = 'Restarting…';
+  };
+  go.focus();
+}
 
 // ---------------------------------------------------------------- keyboard & mouse
 

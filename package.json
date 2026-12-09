@@ -6,7 +6,8 @@
   "scripts": {
     "start": "electron .",
     "icons": "electron scripts/icons.js",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "check": "node scripts/check.js"
   },
   "author": "Nikhil Singh",
   "license": "MIT",

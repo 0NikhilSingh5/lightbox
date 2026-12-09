@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Click the update icon to see what's new in a sheet, then Restart Now or Later. Settings › Updates shows the update's progress and has a Check Now button.
+- A small download icon in the bottom left of the sidebar while an update downloads. When it's ready, the icon turns orange and says "Update ready". The pop-up toast is gone.
+- The updater now reports what it's doing: checking, downloading with progress, ready. It also checks when the PC wakes up and when you come back to the window.
+
 ## 0.1.3
 
 - Tips in the sidebar, above Settings. It opens a What’s new page with quick tips, and shows a dot after each update until you open it.
