@@ -93,8 +93,9 @@ export const TOPICS = [
     <p>You can favourite, rotate, add a title, fix the date and time, add to albums, hide and delete. Right-click a photo, or open it and use the buttons at the top.</p>
     <p>HEIC, RAW and most video formats work. Live Photos show as one item.</p>`],
   ['updates', 'Updates', `
-    <p>Updates download by themselves. When one is ready you get a note, and it installs next time you open Lightbox.</p>
-    <p>To install it right away, click <b>Restart</b> on the note, or <b>Restart to Update</b> in <b>Settings › Updates</b>.</p>`],
+    <p>Updates download by themselves. While one downloads, a small download icon shows at the bottom left of the sidebar, above <b>Tips</b>. When it’s ready the icon turns orange and says <b>Update ready</b>.</p>
+    <p>Click it to see what’s new, then <b>Restart Now</b>. Lightbox saves and checks your library first. Or choose <b>Later</b>, and it installs next time you open Lightbox.</p>
+    <p><b>Settings › Updates</b> shows where the update stands, and <b>Check Now</b> looks for a new one.</p>`],
   ['keys', 'Shortcuts', null],
 ];
 
