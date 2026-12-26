@@ -319,9 +319,17 @@ svg.i { width: 18px; height: 18px; flex: none; display: block; }
 #viewer:hover .v-nav:not(:disabled) { opacity: .85; }
 .v-nav:hover { background: rgba(70, 70, 76, .7); opacity: 1 !important; }
 .v-nav:disabled { display: none; }
-#viewer.idle .v-bar, #viewer.idle .v-nav { opacity: 0 !important; }
+#viewer.idle .v-bar, #viewer.idle .v-nav, #viewer.idle #v-skip { opacity: 0 !important; }
 #viewer.idle { cursor: none; }
 #viewer.panel-open .v-nav.next { right: 314px; }
+/* 5 seconds back and forward, over the bottom of the video (placed by placeSkip in viewer.js). */
+#v-skip { position: absolute; transform: translate(-50%, -50%); display: flex; gap: 14px; z-index: 3; transition: opacity .25s; }
+#v-skip button { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; color: #fff; cursor: pointer;
+  background: rgba(40, 40, 44, .55); border: .5px solid rgba(255, 255, 255, .16); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  transition: background .2s, transform .12s; }
+#v-skip button:hover { background: rgba(70, 70, 76, .8); }
+#v-skip button:active { transform: scale(.93); }
+#v-skip svg.i { width: 27px; height: 27px; }
 #v-panel { position: absolute; top: var(--bar-h); right: 0; bottom: 0; width: 300px; background: rgba(28, 28, 30, .88); backdrop-filter: blur(30px); color: #f2f2f4; border-left: .5px solid rgba(255, 255, 255, .08); padding: 16px 18px; overflow-y: auto; transform: translateX(100%); transition: transform .3s var(--ease); user-select: text; }
 #viewer.panel-open #v-panel { transform: none; }
 #v-panel h3 { margin: 0 0 2px; font: 600 15px var(--display); word-break: break-word; }

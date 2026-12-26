@@ -2,7 +2,7 @@
 
 export const SHORTCUTS = [
   ['Space or Enter', 'Open the photo'],
-  ['← →', 'Previous or next photo'],
+  ['← →', 'Previous or next (on a video: 5 seconds back or forward; previous or next once it ends)'],
   ['Esc', 'Go back, or clear the selection'],
   ['.', 'Favourite'],
   ['Del', 'Delete'],
@@ -98,7 +98,8 @@ export const TOPICS = [
   ['edits', 'Edits', `
     <p>Edits never touch your original file. You can always go back.</p>
     <p>You can favourite, rotate, add a title, fix the date and time, add to albums, hide and delete. Right-click a photo, or open it and use the buttons at the top.</p>
-    <p>HEIC, RAW and most video formats work. Live Photos show as one item. So does a RAW next to its JPEG: the tile says RAW + JPEG, and the viewer has a switch to see the RAW. A burst shows as one tile too: open it to see every photo and pick the cover.</p>`],
+    <p>HEIC, RAW and most video formats work. Live Photos show as one item. So does a RAW next to its JPEG: the tile says RAW + JPEG, and the viewer has a switch to see the RAW. A burst shows as one tile too: open it to see every photo and pick the cover.</p>
+    <p><b>Videos.</b> The round <b>5</b> buttons over a video skip 5 seconds back or forward, and so do <kbd>←</kbd> and <kbd>→</kbd>. When a video ends it stays paused; after that, <kbd>←</kbd> and <kbd>→</kbd> move to the previous or next item.</p>`],
   ['updates', 'Updates', `
     <p>Updates download by themselves. While one downloads, a small download icon shows at the bottom left of the sidebar, above <b>Tips</b>. When it’s ready the icon turns orange and says <b>Update ready</b>.</p>
     <p>Click it to see what’s new, then <b>Restart Now</b>. Lightbox saves and checks your library first. Or choose <b>Later</b>, and it installs next time you open Lightbox.</p>

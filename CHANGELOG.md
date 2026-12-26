@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The video player has 5-second back and forward buttons. The ← and → keys skip 5 seconds on a video; when it ends it stays paused, and then they move to the previous or next item.
+
 ## 0.1.9
 
 - Screenshots go straight into Lightbox. Turn on Settings › Screenshots and screenshots from PrtScn, Win+Shift+S or Snipping Tool move into your library on their own, under Screenshots.

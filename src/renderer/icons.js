@@ -33,6 +33,8 @@ const P = {
   download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/>',
   export: '<path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14"/>',
   rotate: '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9M4.5 4.5V9H9"/>',
+  skipBack5: '<path d="M3.5 12a8.5 8.5 0 1 0 8.5-8.5A9.1 9.1 0 0 0 5.8 6.1L3.5 8.3"/><path d="M3.5 3.8v4.5H8"/><text x="12" y="15" text-anchor="middle" font-size="9" font-weight="700" fill="currentColor" stroke="none">5</text>',
+  skipFwd5: '<path d="M20.5 12a8.5 8.5 0 1 1-8.5-8.5 9.1 9.1 0 0 1 6.2 2.6l2.3 2.2"/><path d="M20.5 3.8v4.5H16"/><text x="12" y="15" text-anchor="middle" font-size="9" font-weight="700" fill="currentColor" stroke="none">5</text>',
   calendar: '<rect x="4" y="5.5" width="16" height="14.5" rx="2.2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>',
   filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
   restore: '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9M4.5 4.5V9H9"/><path d="M12 8.5V12l2.5 1.5"/>',

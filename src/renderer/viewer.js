@@ -21,6 +21,8 @@ export class Viewer {
     $('#v-close').onclick = () => this.close();
     $('#v-prev').onclick = () => this.go(-1);
     $('#v-next').onclick = () => this.go(1);
+    $('#v-back5').onclick = () => this.skipVideo(-5);
+    $('#v-fwd5').onclick = () => this.skipVideo(5);
     $('#v-fav').onclick = () => this.o.fav(this.item);
     $('#v-del').onclick = () => this.o.del(this.item);
     $('#v-info').onclick = () => this.togglePanel();
@@ -93,7 +95,7 @@ export class Viewer {
       const from = { left: fromRect.left, top: fromRect.top, width: fromRect.width, height: fromRect.height };
       box.animate([this.rectFrames(from), this.rectFrames(to)], { duration: 380, easing: EASE });
       this.back.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, easing: 'ease-out' });
-      for (const b of this.el.querySelectorAll('.v-bar, .v-nav')) b.animate([{ opacity: 0 }, { opacity: getComputedStyle(b).opacity }], { duration: 300 });
+      for (const b of this.el.querySelectorAll('.v-bar, .v-nav, #v-skip')) b.animate([{ opacity: 0 }, { opacity: getComputedStyle(b).opacity }], { duration: 300 });
     } else {
       this.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
     }
@@ -123,7 +125,7 @@ export class Viewer {
       box.querySelector('.inner').style.objectFit = 'cover';
       const a = box.animate([this.rectFrames(from), this.rectFrames(to)], { duration: 320, easing: EASE, fill: 'forwards' });
       this.back.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 300, fill: 'forwards' });
-      for (const b of this.el.querySelectorAll('.v-bar, .v-nav, #v-panel')) b.animate([{ opacity: getComputedStyle(b).opacity }, { opacity: 0 }], { duration: 180, fill: 'forwards' });
+      for (const b of this.el.querySelectorAll('.v-bar, .v-nav, #v-panel, #v-skip')) b.animate([{ opacity: getComputedStyle(b).opacity }, { opacity: 0 }], { duration: 180, fill: 'forwards' });
       a.onfinish = () => { done(); this.el.getAnimations({ subtree: true }).forEach(x => x.cancel()); };
     } else {
       this.el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180 }).onfinish = done;
@@ -171,6 +173,8 @@ export class Viewer {
       v.playsInline = true;
       v.poster = this.o.thumbUrl(it);
       v.onerror = () => this.cantShow(box, it, 'This video can’t play here.');
+      // Finished: stay paused on the last frame. The arrow keys then move to the next or previous item.
+      v.addEventListener('ended', () => { v.pause(); this.wake(); });
       inner.appendChild(v);
       return;
     }
@@ -228,6 +232,7 @@ export class Viewer {
 
   cantShow(box, it, msg) {
     if (box.querySelector('.v-msg')) return;
+    $('#v-skip').hidden = true;
     const m = document.createElement('div');
     m.className = 'v-msg';
     m.innerHTML = `<div>${msg}<br><button class="btn">Open in default app</button></div>`;
@@ -240,6 +245,43 @@ export class Viewer {
     if (!v) return;
     if (on) { v.currentTime = 0; v.classList.add('on'); v.play().catch(() => {}); }
     else { v.pause(); v.classList.remove('on'); }
+  }
+
+  // ---- video: skipping 5 seconds, and the end of a video
+
+  video() { return this.box?.querySelector('video.full') || null; }
+
+  // True once the video has reached the end: it is paused there, and a fresh arrow press moves to
+  // the next or previous item instead of seeking.
+  finished(v) {
+    return !!v && (v.ended || (Number.isFinite(v.duration) && v.duration > 0 && v.currentTime >= v.duration - 0.05));
+  }
+
+  // Moves the video by `delta` seconds. Never before 0:00 and never past the end; landing on the
+  // end pauses it there, finished. A finished video stays at the end if moved forward.
+  skip(v, delta) {
+    if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+    const t = Math.max(0, Math.min(v.duration, v.currentTime + delta));
+    v.currentTime = t;
+    if (t >= v.duration && !v.paused) v.pause();
+  }
+
+  skipVideo(delta) {
+    const v = this.video();
+    if (!v) return;
+    this.skip(v, delta);
+    this.wake();
+  }
+
+  // Puts the 5-second buttons over the bottom of the video, just above the play bar.
+  placeSkip() {
+    const el = $('#v-skip');
+    const it = this.item;
+    if (!it || it.kind !== 'video' || !this.box || this.box.querySelector('.v-msg')) { el.hidden = true; return; }
+    el.hidden = false;
+    const r = this.fitRect(it);
+    el.style.left = (r.left + r.width / 2) + 'px';
+    el.style.top = (r.height < 190 ? r.top + r.height / 2 : r.top + r.height - 86) + 'px';
   }
 
   preload() {
@@ -324,6 +366,7 @@ export class Viewer {
     rp.title = this.showRaw ? 'Showing the RAW. Click for the JPEG' : 'Showing the JPEG. Click for the RAW';
     $('#v-prev').disabled = this.i === 0;
     $('#v-next').disabled = this.i === this.list.length - 1;
+    this.placeSkip();
     const del = $('#v-del');
     del.hidden = !!it.deleted;
     this.zoomLabel();
@@ -343,6 +386,7 @@ export class Viewer {
       this.setRect(this.box, to);
       this.box.animate([this.rectFrames(from), this.rectFrames(to)], { duration: 300, easing: EASE });
       this.zoomLabel();
+      this.placeSkip();
     }
   }
 
@@ -351,6 +395,7 @@ export class Viewer {
     this.z = { s: 1, x: 0, y: 0 };
     this.applyZoom(animate);
     this.setRect(this.box, this.fitRect(this.item));
+    this.placeSkip();
   }
 
   // ---- zoom & pan (photos only)
@@ -453,7 +498,7 @@ export class Viewer {
     this.el.classList.remove('idle');
     clearTimeout(this.idleT);
     this.idleT = setTimeout(() => {
-      if (this.isOpen && !this.el.classList.contains('panel-open') && !this.el.querySelector('.v-bar:hover, .v-nav:hover')) this.el.classList.add('idle');
+      if (this.isOpen && !this.el.classList.contains('panel-open') && !this.el.querySelector('.v-bar:hover, .v-nav:hover, #v-skip:hover')) this.el.classList.add('idle');
     }, 2600);
   }
 
@@ -462,8 +507,12 @@ export class Viewer {
     const vid = this.box?.querySelector('video.full');
     switch (e.key) {
       case 'Escape': this.z.s > 1 ? this.fit(true) : this.close(); break;
-      case 'ArrowLeft': this.go(-1); break;
-      case 'ArrowRight': this.go(1); break;
+      case 'ArrowLeft': case 'ArrowRight': {
+        const dir = e.key === 'ArrowRight' ? 1 : -1;
+        if (vid && !this.finished(vid)) this.skip(vid, dir * 5);
+        else if (!vid || !e.repeat) this.go(dir); // once a video ends, only a fresh press moves on
+        break;
+      }
       case 'Home': this.show(0, -1); break;
       case 'End': this.show(this.list.length - 1, 1); break;
       case ' ':
