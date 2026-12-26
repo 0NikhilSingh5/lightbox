@@ -26,8 +26,8 @@ export function shortcutTable() {
 
 export const TOPICS = [
   ['new', 'What’s new', `
-    <p><b>Add to Lightbox from Explorer.</b> Right-click photos, videos or a folder and choose <b>Add to Lightbox</b>. On Windows 11 it’s under <b>Show more options</b>. <b>Send to › Lightbox</b> works too.</p>
-    <p><b>Watched folders.</b> In Settings, pick folders like Downloads. When new photos land there, Lightbox asks if you want to add them.</p>
+    <p><b>Screenshots go straight into Lightbox.</b> Turn on <b>Settings › Screenshots</b>, and every screenshot you take with PrtScn, Win+Shift+S or Snipping Tool moves into your library on its own. Find them under <b>Screenshots</b> in the sidebar.</p>
+    <p><b>Pick from Lightbox in other apps.</b> When WhatsApp, a browser or another app asks you to choose a photo, <b>Lightbox</b> is on the left of the Open window. Click it and pick from your whole library. It uses links to your originals, so no extra disk space. Turn it off in <b>Settings › General</b>.</p>
     <p><b>Quick tips</b></p>
     <ul><li>Turn on <b>Smart search</b> in Settings, then press <kbd>Ctrl+F</kbd> and type things like “beach” or “dog”.</li>
     <li>Hold <kbd>Ctrl</kbd> and scroll to make tiles bigger or smaller.</li>
@@ -51,6 +51,13 @@ export const TOPICS = [
     <p><b>From Explorer</b>: right-click photos, videos or a folder and choose <b>Add to Lightbox</b>. On Windows 11 it’s under <b>Show more options</b>. <b>Send to › Lightbox</b> works too, even for a big selection. Lightbox opens if it isn’t already.</p>
     <p>Photos you already have are skipped, so it’s fine to import the same card again.</p>
     <p><b>Watched folders.</b> In Settings, pick folders like Downloads. When new photos or videos land there, Lightbox asks if you want to add them. It never adds anything on its own.</p>`],
+  ['screenshots', 'Screenshots', `
+    <p><b>Save screenshots to Lightbox.</b> Turn it on in <b>Settings › Screenshots</b>. Then screenshots you take with PrtScn, Win+Shift+S or Snipping Tool move straight into your library, under <b>Screenshots</b> in the sidebar. They show up there a few seconds after you take them.</p>
+    <p>They leave the Windows Screenshots folder (<b>Pictures\\Screenshots</b>), so you keep one copy of everything. Screenshots you took before turning it on stay where they are.</p>`],
+  ['pick', 'Picking from Lightbox', `
+    <p>When an app asks you to choose a photo, like WhatsApp or a website, the Open window shows <b>Lightbox</b> on the left. Click it and every photo in your library is there to pick from.</p>
+    <p>It uses links to your originals, so it takes no extra disk space and your photos aren’t copied. Photos in <b>Hidden</b> and <b>Recently Deleted</b> are not shown.</p>
+    <p>Turn it off in <b>Settings › General</b>.</p>`],
   ['browse', 'Years, Months and All Photos', `
     <p>Use the buttons at the top to switch views. Newest photos are at the bottom, like on a phone.</p>
     <ul><li><b>Years</b> shows one big picture per year. Click it to jump in.</li>

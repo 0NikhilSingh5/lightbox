@@ -27,7 +27,7 @@ const S = {
   vault: { exists: false, unlocked: false, items: new Map() },
   imp: null,          // the open import source
   scanning: null,     // device id being read
-  settings: { moveImports: true },
+  settings: { moveImports: true, autoScreenshots: false, pickFromLightbox: true },
   root: '',
   smart: { state: 'off' }, // smart search status from main
   sem: null,               // { q, scores: Map(id -> score) } for the current search
@@ -1261,6 +1261,12 @@ window.lb.onImportDone(r => {
   toast(parts.join(' · '), r.added ? 'Show' : null, () => setView('recent'), 7000);
 });
 
+// A screenshot taken with PrtScn, Win+Shift+S or Snipping Tool was moved into the library.
+window.lb.onScreenshotsAdded(({ added }) => {
+  const n = added.toLocaleString();
+  toast(`${n} screenshot${added === 1 ? '' : 's'} saved to your library`, 'Show', () => setView('screenshots'), 6000);
+});
+
 // Drag files or folders in from Explorer.
 let dragDepth = 0;
 addEventListener('dragenter', e => { if (e.dataTransfer?.types.includes('Files')) { dragDepth++; $('#drop').hidden = false; } });
@@ -1556,6 +1562,7 @@ const SECTIONS = [
   ['smart', 'Smart search', 'search'],
   ['backups', 'Backups', 'backup'],
   ['watch', 'Watched folders', 'folder'],
+  ['screenshots', 'Screenshots', 'screenshot'],
   ['hidden', 'Hidden', 'lock'],
   ['updates', 'Updates', 'download'],
   ['shortcuts', 'Shortcuts', 'keyboard'],
@@ -1586,6 +1593,7 @@ function settingsPane(id, st, theme) {
     row('Library', `<span class="path">${esc(st.libraryPath)}</span>${fmt.count(all.filter(i => !isPart(i)))} · ${fmt.size(total)}`, '<button class="btn" data-s="switch">Switch…</button>'),
   ) + card(
     row('Keep one copy', 'Imports from folders on this PC move the files into the library. Copies already in the library go to the Recycle Bin. Cards and phones are always copied.', `<button class="switch ${S.settings.moveImports ? 'on' : ''}" data-s="move" title="Keep one copy"></button>`),
+    row('Pick from Lightbox', 'When another app asks you to choose a photo, like WhatsApp or a browser, Lightbox shows on the left of the Open window with every photo in your library, ready to pick. It uses links, so it takes no extra disk space.', `<button class="switch ${S.settings.pickFromLightbox ? 'on' : ''}" data-s="pick" title="Pick from Lightbox"></button>`),
   );
   if (id === 'appearance') {
     if (!theme) return card(row('Appearance', 'Lightbox follows your Windows light or dark mode.'));
@@ -1608,6 +1616,9 @@ function settingsPane(id, st, theme) {
   if (id === 'watch') return card(
     row('Watched folders', 'Lightbox keeps an eye on these folders and offers to add new photos and videos. It never adds anything without asking.', '<button class="btn primary" data-s="watch-add">Add Folder…</button>'),
   ) + '<div id="watch-list"></div>';
+  if (id === 'screenshots') return card(
+    row('Save screenshots to Lightbox', `When you take a screenshot with PrtScn, Win+Shift+S or Snipping Tool, Lightbox moves it straight into your library, under Screenshots in the sidebar.${st.screenshotsDir ? ` It watches <span class="path">${esc(st.screenshotsDir)}</span>` : ''}`, `<button class="switch ${S.settings.autoScreenshots ? 'on' : ''}" data-s="shots" title="Save screenshots to Lightbox"></button>`),
+  ) + '<p class="st-note">Screenshots move out of the Screenshots folder, so you keep one copy. Screenshots you already had stay where they are.</p>';
   if (id === 'hidden') return card(
     row('Hidden', S.vault.exists ? (S.vault.unlocked ? 'Unlocked. Locks after 5 minutes idle or when minimised.' : 'Locked.') : 'No password yet. You’ll set one the first time you hide something.',
       `<div class="st-btns">${S.vault.exists ? '<button class="btn" data-s="pw">Change Password…</button>' : ''}${S.vault.unlocked ? '<button class="btn" data-s="lock">Lock</button>' : ''}</div>`),
@@ -1658,6 +1669,17 @@ async function openSettings(section) {
     if (h) return help(h, () => openSettings('help'));
     const s = e.target.closest('[data-s]')?.dataset.s;
     if (s === 'move') { S.settings.moveImports = !S.settings.moveImports; await window.lb.setSettings({ moveImports: S.settings.moveImports }); e.target.classList.toggle('on', S.settings.moveImports); }
+    if (s === 'shots' || s === 'pick') {
+      const key = s === 'shots' ? 'autoScreenshots' : 'pickFromLightbox';
+      const on = !e.target.classList.contains('on');
+      try {
+        await window.lb.setSettings({ [key]: on });
+        S.settings[key] = on;
+        e.target.classList.toggle('on', on);
+        if (s === 'shots') toast(on ? 'New screenshots will go straight into your library.' : 'New screenshots will stay in your Screenshots folder.');
+        else toast(on ? 'Lightbox will show when you pick photos in other apps.' : 'Lightbox won’t show when you pick photos in other apps.');
+      } catch (err) { toast(errText(err)); }
+    }
     const gl = e.target.closest('[data-glass]');
     if (gl && theme) {
       theme.glass = gl.dataset.glass === '1';
@@ -2065,6 +2087,8 @@ async function start(first) {
   if (snap0.error) return showLibraryError(snap0.error);
   const [snap, vs, st, sm, bk] = await Promise.all([first ? snap0 : Promise.resolve(snap0), window.lb.vaultState(), window.lb.settings(), window.lb.smartStatus(), window.lb.backupList()]);
   S.settings.moveImports = st.moveImports;
+  S.settings.autoScreenshots = !!st.autoScreenshots;
+  S.settings.pickFromLightbox = st.pickFromLightbox !== false;
   S.settings.version = st.version;
   $('.tips-dot').hidden = !st.version || localStorage.getItem('tipsSeen') === st.version;
   S.backups = bk;

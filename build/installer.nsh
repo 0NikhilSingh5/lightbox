@@ -20,11 +20,16 @@
 !macroend
 
 ; Removes what the app registered for itself. Skipped during updates, so an update keeps it all.
+; The Lightbox entry in Open dialogs ("Pick from Lightbox") is the shell folder {A0A60B3D-F3C9-4C16-976B-5BADD4D6042A}.
 !macro customUnInstall
   ${ifNot} ${isUpdated}
     DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\image\shell\Lightbox.Add"
     DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\video\shell\Lightbox.Add"
     DeleteRegKey HKCU "Software\Classes\Directory\shell\Lightbox.Add"
+    DeleteRegKey HKCU "Software\Classes\CLSID\{A0A60B3D-F3C9-4C16-976B-5BADD4D6042A}"
+    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\{A0A60B3D-F3C9-4C16-976B-5BADD4D6042A}"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel" "{A0A60B3D-F3C9-4C16-976B-5BADD4D6042A}"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\ClassicStartMenu" "{A0A60B3D-F3C9-4C16-976B-5BADD4D6042A}"
     Delete "$SENDTO\Lightbox.lnk"
   ${endIf}
 !macroend
