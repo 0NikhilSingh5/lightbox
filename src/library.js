@@ -438,7 +438,7 @@ class Library extends EventEmitter {
       'InfoTip=Lightbox photo library. Open it with the Lightbox app, not by hand.', 'ConfirmFileOp=1', ''].join(String.fromCharCode(13, 10));
     await fsp.writeFile(ini, String.fromCharCode(0xfeff) + text, 'utf16le');
     for (const f of [ini, path.join(this.root, '.icon.ico')]) await run(['+h', '+s', f]);
-    for (const f of ['Originals', '.cache', '.vault', 'database']) if (fs.existsSync(path.join(this.root, f))) await run(['+h', path.join(this.root, f)]);
+    for (const f of ['Originals', '.cache', '.vault', 'database', '.picker']) if (fs.existsSync(path.join(this.root, f))) await run(['+h', path.join(this.root, f)]);
     await run(['+r', this.root]);
   }
 

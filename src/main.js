@@ -14,6 +14,8 @@ const { Smart } = require('./smart');
 const { Backups } = require('./backup');
 const { Updates } = require('./updates');
 const { Watcher } = require('./watch');
+const { ScreenshotInbox, resolveScreenshotsDir } = require('./screenshots');
+const picker = require('./picker');
 
 app.setAppUserModelId('app.lightbox.photos');
 if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'Lightbox Dev'));
@@ -73,6 +75,11 @@ function loadConfig() {
   if (config.smartSearch === undefined) config.smartSearch = false;
   if (!Array.isArray(config.backups)) config.backups = [];
   config.watch = Array.isArray(config.watch) ? config.watch.filter(w => w && typeof w.dir === 'string').map(w => ({ dir: w.dir, since: +w.since || Date.now() })) : [];
+  // Off until the person turns it on. Screenshots then move into the library on their own.
+  if (config.autoScreenshots === undefined) config.autoScreenshots = false;
+  if (config.autoScreenshots && !Number.isFinite(config.screenshotsSince)) config.screenshotsSince = Date.now();
+  // Lightbox in other apps' Open dialogs. On unless turned off.
+  if (config.pickFromLightbox === undefined) config.pickFromLightbox = true;
 }
 function saveConfig() {
   if (configBroken) return;
@@ -132,13 +139,14 @@ async function openLibrary(root) {
   smart.on('status', st => send('smart:status', st));
   if (config.smartSearch) smart.start();
   vault = new Vault(root);
-  lib.on('added', items => send('lib:added', items));
-  lib.on('changed', items => send('lib:changed', items));
-  lib.on('removed', ids => send('lib:removed', ids));
+  lib.on('added', items => { send('lib:added', items); queuePickerSync(); });
+  lib.on('changed', items => { send('lib:changed', items); queuePickerSync(); });
+  lib.on('removed', ids => { send('lib:removed', ids); queuePickerSync(); });
   lib.on('albums', albums => send('lib:albums', albums));
   lib.on('progress', p => send('import:progress', p));
   // A copy of the index once a day, after everything else has started. It never holds anything up.
   snapshots.maybeDaily(lib);
+  setupPicker();
 }
 
 // ---- lb:// protocol: the app's own pages, thumbnails, and the originals (with seeking for video)
@@ -405,6 +413,111 @@ function kickPending() {
   if (pendingAdd.size && !addTimer) addTimer = setTimeout(runPending, 800);
 }
 
+// ---- Pick from Lightbox: the library inside other apps' Open dialogs
+//
+// The picker folder is a flat set of hard links inside the library (see picker.js). It is kept
+// in step with the library in the background, a little after anything changes, so an import or
+// a delete never waits for it. The shell entry in the navigation pane points at that folder.
+
+let pickerTimer = null;
+let pickerWork = Promise.resolve();
+
+function queuePickerSync(delay = 500) {
+  if (!lib || config.pickFromLightbox === false) return;
+  clearTimeout(pickerTimer);
+  pickerTimer = setTimeout(() => {
+    pickerTimer = null;
+    if (!lib || config.pickFromLightbox === false) return;
+    const mine = lib;
+    pickerWork = pickerWork
+      .then(() => (lib === mine && config.pickFromLightbox !== false ? picker.sync(mine) : null))
+      .catch(e => logError('picker sync', e));
+  }, delay);
+}
+
+function setupPicker() {
+  if (!lib) return;
+  if (config.pickFromLightbox === false) { picker.removeShellEntry().catch(e => logError('picker entry', e)); return; }
+  picker.ensureShellEntry({ root: lib.root, icon: path.join(RENDERER, 'icon.ico') }).catch(e => logError('picker entry', e));
+  queuePickerSync(1500); // after the window has the library, so starting stays fast
+}
+
+// ---- Screenshots straight to the library
+//
+// While Settings › Screenshots is on, the Windows Screenshots folder is watched and any new
+// screenshot moves into the library, like an import with Keep one copy. Nothing waits on it:
+// if an import is already running, the screenshot waits its turn.
+
+let shots = null;        // the ScreenshotInbox while the setting is on
+let shotsGen = 0;        // bumped whenever the inbox is stopped, so a start still waiting gives up
+let shotsDir = null;     // Windows' Screenshots folder, asked of the shell once
+let shotsDirAsked = null;
+const pendingShots = new Set();
+let shotsTimer = null;
+
+function screenshotsDir() {
+  if (shotsDir) return Promise.resolve(shotsDir);
+  shotsDirAsked ??= resolveScreenshotsDir(app.getPath('pictures')).then(d => { shotsDir = d; return d; });
+  return shotsDirAsked;
+}
+
+// Starts (or restarts) watching the Screenshots folder.
+async function startShots() {
+  stopShots(false);
+  const gen = shotsGen;
+  if (!config.autoScreenshots) return;
+  let dir;
+  try {
+    dir = await screenshotsDir();
+    await fsp.mkdir(dir, { recursive: true });
+  } catch (e) { logError('screenshots folder', e); return; }
+  if (!config.autoScreenshots || gen !== shotsGen) return; // turned off while we were looking
+  if (!Number.isFinite(config.screenshotsSince)) { config.screenshotsSince = Date.now(); saveConfig(); }
+  shots = new ScreenshotInbox(dir, { since: config.screenshotsSince });
+  shots.on('found', files => queueShots(files));
+  shots.start();
+}
+
+function stopShots(clearPending = true) {
+  shotsGen++;
+  shots?.stop();
+  shots = null;
+  if (clearPending) {
+    clearTimeout(shotsTimer); shotsTimer = null;
+    pendingShots.clear();
+  }
+}
+
+function queueShots(files) {
+  if (!config.autoScreenshots) return;
+  for (const f of files) pendingShots.add(f);
+  clearTimeout(shotsTimer);
+  shotsTimer = setTimeout(runShots, 300);
+}
+
+function kickShots() {
+  if (pendingShots.size && !shotsTimer) shotsTimer = setTimeout(runShots, 600);
+}
+
+// New screenshots reach the window through lib:added like any other import; one quiet line says
+// where the screenshot went. If one can't be imported it stays in the folder and is tried again
+// next time Lightbox opens.
+async function runShots() {
+  shotsTimer = null;
+  if (!pendingShots.size || !config.autoScreenshots || !lib || !rendererReady) return; // held; kicked when ready
+  if (busy || lib.importing) { shotsTimer = setTimeout(runShots, 700); return; }
+  const files = [...pendingShots].filter(f => fs.existsSync(f));
+  pendingShots.clear();
+  if (!files.length) return;
+  try {
+    const r = await importExternal(files, { label: 'Screenshots', move: true });
+    if (r.failed) return;
+    config.screenshotsSince = Date.now();
+    saveConfig();
+    if (r.added) send('screenshots:added', { added: r.added });
+  } catch (e) { logError('screenshots import', e); }
+}
+
 // ---- after an update: is the library all there?
 
 let checkResult = null; // what the window is told, once
@@ -502,7 +615,7 @@ updates.beforeInstall = async () => {
 
 function ipc() {
   ipcMain.handle('lib:get', () => {
-    if (lib) { rendererReady = true; kickPending(); scheduleAdopt(); }
+    if (lib) { rendererReady = true; kickPending(); kickShots(); scheduleAdopt(); }
     if (!lib) return { error: libError || { message: 'The library isn’t open.' }, items: [], albums: [], devices: devices.devices };
     return { ...lib.snapshot(), devices: devices.devices, importing: lib.importing, damaged: lib.damaged || null, restored: lib.restored, rebuilt: lib.rebuilt, skipped: lib.skipped || 0, check: checkResult, configBroken };
   });
@@ -512,6 +625,7 @@ function ipc() {
     backups.schedule();
     rendererReady = true;
     kickPending();
+    kickShots();
     return lib.snapshot();
   });
   ipcMain.handle('lib:update', (_, ids, patch) => {
@@ -782,10 +896,15 @@ function ipc() {
     backups.schedule();
     rendererReady = true;
     kickPending();
+    kickShots();
     return lib.snapshot();
   });
   ipcMain.handle('library:reveal', () => shell.openPath(lib.root));
-  ipcMain.handle('settings:get', () => ({ libraryPath: lib?.root || config.libraryPath, moveImports: config.moveImports !== false, version: app.getVersion(), update: updates.ready }));
+  ipcMain.handle('settings:get', () => ({
+    libraryPath: lib?.root || config.libraryPath, moveImports: config.moveImports !== false,
+    autoScreenshots: !!config.autoScreenshots, screenshotsDir: shotsDir || path.join(app.getPath('pictures'), 'Screenshots'),
+    pickFromLightbox: config.pickFromLightbox !== false, version: app.getVersion(), update: updates.ready,
+  }));
   ipcMain.handle('update:install', () => updates.install());
   ipcMain.handle('update:get', () => updates.state);
   ipcMain.handle('update:check', () => updates.check());
@@ -797,7 +916,33 @@ function ipc() {
     applyTheme();
     return themeState();
   });
-  ipcMain.handle('settings:set', (_, patch) => { if ('moveImports' in patch) config.moveImports = !!patch.moveImports; saveConfig(); });
+  ipcMain.handle('settings:set', async (_, patch) => {
+    if ('moveImports' in patch) config.moveImports = !!patch.moveImports;
+    if ('autoScreenshots' in patch) {
+      const on = !!patch.autoScreenshots;
+      if (on !== !!config.autoScreenshots) {
+        config.autoScreenshots = on;
+        if (on) config.screenshotsSince = Date.now();
+        saveConfig();
+        if (on) await startShots(); else stopShots();
+      }
+    }
+    if ('pickFromLightbox' in patch) {
+      const on = !!patch.pickFromLightbox;
+      if (on !== (config.pickFromLightbox !== false)) {
+        config.pickFromLightbox = on;
+        saveConfig();
+        if (on) { setupPicker(); queuePickerSync(50); }
+        else {
+          clearTimeout(pickerTimer); pickerTimer = null;
+          await pickerWork.catch(() => {}); // a sync already running finishes before its folder goes
+          await picker.removeShellEntry().catch(e => logError('picker entry', e));
+          if (lib) await picker.clearDir(lib.root).catch(() => {});
+        }
+      }
+    }
+    saveConfig();
+  });
 }
 
 // Explorer's "Add to Lightbox" and "Send to" start Lightbox again with --add. This copy keeps
@@ -834,6 +979,8 @@ app.whenReady().then(async () => {
   watcher = new Watcher(config, saveConfig, lib);
   watcher.on('found', p => send('watch:found', p));
   if (lib) watcher.start();
+  screenshotsDir().catch(() => {}); // in the background, so Settings has the folder right away
+  if (config.autoScreenshots) startShots().catch(e => logError('screenshots start', e));
   backups.on('list', list => send('backup:list', list));
   backups.on('progress', p => send('backup:progress', p));
   backups.on('done', r => send('backup:done', r));
@@ -851,7 +998,7 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
   if (lib) lib.scanStop = true;
-  devices.stop(); watcher?.stop(); busy?.abort(); backups?.cancel(); smart?.stop(); lib?.abortCopy(); lib?.flushSync();
+  devices.stop(); watcher?.stop(); stopShots(); clearTimeout(pickerTimer); busy?.abort(); backups?.cancel(); smart?.stop(); lib?.abortCopy(); lib?.flushSync();
   // electron-updater also installs a downloaded update on a normal quit, without the Restart
   // button. So the same copy is made here, in one go. If it can't be made, the update waits.
   if (updates.ready && lib && preparedFor !== updates.ready) {

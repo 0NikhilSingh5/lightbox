@@ -750,6 +750,73 @@ async function run() {
     ok((await a2.backfillBurstIds({ gap: 1 })).state === 'already' && a2.db.items.filter(i => i.burst).length === 1, 'backfill: after a restart it does not run again, and the burst is still grouped');
   }
 
+  // 16. Pick from Lightbox: a flat folder of hard links inside the library, one per visible
+  // photo. Same-named photos don't collide, deleted photos leave it, originals are never touched.
+  {
+    const picker = require(path.join(SRC, 'picker.js'));
+    const proot = path.join(tmp, 'Picker Library.lightbox');
+    const pa = path.join(srcDir, 'picker-a'), pb = path.join(srcDir, 'picker-b');
+    fs.mkdirSync(pa, { recursive: true }); fs.mkdirSync(pb, { recursive: true });
+    await sharp({ create: { width: 80, height: 60, channels: 3, background: { r: 10, g: 20, b: 30 } } }).withExif({ IFD2: { DateTimeOriginal: '2024:03:01 10:00:00' } }).jpeg().toFile(path.join(pa, 'same.jpg'));
+    await sharp({ create: { width: 80, height: 60, channels: 3, background: { r: 90, g: 80, b: 70 } } }).withExif({ IFD2: { DateTimeOriginal: '2024:05:01 10:00:00' } }).jpeg().toFile(path.join(pb, 'same.jpg'));
+    const more = await makePhotos(path.join(srcDir, 'picker-c'), 60, 63);
+    const pl = new Library(proot); await pl.open();
+    await pl.importFiles([path.join(pa, 'same.jpg'), path.join(pb, 'same.jpg'), ...more], { move: false, label: 'selftest' });
+    const pdir = picker.dirOf(proot);
+    const names = () => fs.readdirSync(pdir).sort().join('|');
+    let ps = await picker.sync(pl);
+    ok(ps.total === 5 && ps.added === 5 && fs.existsSync(pdir) && fs.readdirSync(pdir).length === 5, 'picker: 5 photos, 5 links in the picker folder');
+    ok(names() === 'same (2).jpg|same.jpg|selftest_60.jpg|selftest_61.jpg|selftest_62.jpg', 'picker: two photos with the same name are both there, under different names (' + names() + ')');
+    const march = pl.db.items.find(i => i.name === 'same.jpg' && i.file.includes('/03/'));
+    const link = fs.statSync(path.join(pdir, 'same.jpg'), { bigint: true }), orig = fs.statSync(pl.originalPath(march), { bigint: true });
+    ok(link.ino !== 0n && link.ino === orig.ino && link.dev === orig.dev && orig.nlink >= 2n && link.size === orig.size, 'picker: an entry is a hard link to the original, so it takes no extra disk space');
+    const inos = new Set(pl.db.items.map(i => fs.statSync(pl.originalPath(i), { bigint: true }).ino));
+    ok(fs.readdirSync(pdir).every(f => inos.has(fs.statSync(path.join(pdir, f), { bigint: true }).ino)), 'picker: every entry points at a photo in Originals');
+    const gone = pl.db.items.find(i => i.name === 'selftest_61.jpg');
+    pl.update([gone.id], { deleted: Date.now() });
+    ps = await picker.sync(pl);
+    ok(!fs.existsSync(path.join(pdir, 'selftest_61.jpg')) && fs.existsSync(pl.originalPath(gone)), 'picker: a photo in Recently Deleted leaves the picker folder, its original stays');
+    pl.update([gone.id], { deleted: null });
+    await picker.sync(pl);
+    ok(fs.existsSync(path.join(pdir, 'selftest_61.jpg')), 'picker: restoring it brings the link back');
+    ps = await picker.sync(pl);
+    ok(ps.added === 0 && ps.removed === 0, 'picker: syncing again adds and removes nothing');
+    const sizeBefore = Number(orig.size), bytesBefore = crypto.createHash('md5').update(fs.readFileSync(pl.originalPath(march))).digest('hex');
+    await picker.clearDir(proot);
+    ok(!fs.existsSync(pdir) && pl.db.items.every(i => fs.existsSync(pl.originalPath(i))) && crypto.createHash('md5').update(fs.readFileSync(pl.originalPath(march))).digest('hex') === bytesBefore && fs.statSync(pl.originalPath(march)).size === sizeBefore, 'picker: turning it off removes the links, never an original');
+  }
+
+  // 17. Screenshots straight to the library: a new screenshot in the Screenshots folder is
+  // picked up once it has finished being written, and moves into the library marked as one.
+  {
+    const { ScreenshotInbox, isScreenshot } = require(path.join(SRC, 'screenshots.js'));
+    const sdir = path.join(tmp, 'Screenshots'); fs.mkdirSync(sdir, { recursive: true });
+    const old = path.join(sdir, 'Screenshot 2020-01-01 101010.png');
+    await sharp({ create: { width: 64, height: 48, channels: 3, background: { r: 1, g: 2, b: 3 } } }).png().toFile(old);
+    const t0 = new Date(Date.now() - 60000); fs.utimesSync(old, t0, t0); // saved before the setting was turned on
+    ok(isScreenshot('Screenshot 2026-12-20 101010.png') && isScreenshot('Screenshot (4).PNG') && !isScreenshot('notes.txt') && !isScreenshot('clip.mp4') && !isScreenshot('~$Screenshot.png'), 'screenshots: only photo files count');
+    const inbox = new ScreenshotInbox(sdir, { since: Date.now() - 1000, settleMs: 120, pollMs: 25, debounceMs: 30 });
+    const got = new Promise(res => inbox.once('found', res));
+    inbox.start();
+    const fresh = path.join(sdir, 'Screenshot 2026-12-20 101010.png');
+    // Written in two goes, like a screenshot still being saved.
+    fs.writeFileSync(fresh, Buffer.from('not yet'));
+    await new Promise(r => setTimeout(r, 70));
+    const pngBytes = await sharp({ create: { width: 100, height: 80, channels: 3, background: { r: 200, g: 120, b: 40 } } }).png().toBuffer();
+    fs.writeFileSync(fresh, pngBytes);
+    const found = await got;
+    inbox.stop();
+    await new Promise(r => setTimeout(r, 80));
+    ok(found.length === 1 && found[0] === fresh, 'screenshots: a finished screenshot is offered, one from before the setting was on is not (' + found.length + ')');
+    ok(fs.readFileSync(fresh).equals(pngBytes), 'screenshots: the file is left whole and untouched while it settles');
+    const sl = new Library(path.join(tmp, 'Shots Library.lightbox')); await sl.open();
+    const sr = await sl.importFiles(found, { move: true, label: 'Screenshots' });
+    const si = sl.db.items[0];
+    ok(sr.added === 1 && !fs.existsSync(fresh) && si && si.screenshot === true && si.kind === 'photo' && fs.existsSync(sl.originalPath(si)), 'screenshots: it moves into the library, marked as a screenshot');
+    ok(fs.existsSync(old), 'screenshots: a screenshot from before the setting was turned on is left alone');
+    await sl.flush();
+  }
+
   nothingLost('at the end');
 }
 
@@ -759,7 +826,10 @@ app.whenReady().then(async () => {
   try { await run(); } catch (e) { console.log('FAIL the self-test stopped with an error: ' + (e?.stack || e)); failed++; }
   clearTimeout(timer);
   await new Promise(r => setTimeout(r, 500)); // let background thumbnails finish before the folder goes
-  try { removeAll(tmp); } catch (e) { console.log('(could not remove ' + tmp + ': ' + e.message + ')'); }
+  try { removeAll(tmp); } catch {
+    await new Promise(r => setTimeout(r, 900)); // a thumbnail was still being written: one more go
+    try { removeAll(tmp); } catch (e) { console.log('(could not remove ' + tmp + ': ' + e.message + ')'); }
+  }
   console.log(`\n${failed ? 'FAILED' : 'OK'}: ${passed} passed, ${failed} failed`);
   app.exit(failed ? 1 : 0);
 });

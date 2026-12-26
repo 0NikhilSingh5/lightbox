@@ -87,6 +87,7 @@ contextBridge.exposeInMainWorld('lb', {
   onAlbums: on('lib:albums'),
   onProgress: on('import:progress'),
   onImportDone: on('import:done'),
+  onScreenshotsAdded: on('screenshots:added'),
   onDevices: on('devices'),
   onFullscreen: on('win:fullscreen'),
 });
