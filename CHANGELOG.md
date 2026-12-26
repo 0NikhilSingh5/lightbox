@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.9
 
 - Screenshots go straight into Lightbox. Turn on Settings › Screenshots and screenshots from PrtScn, Win+Shift+S or Snipping Tool move into your library on their own, under Screenshots.
 - Pick from Lightbox in other apps. WhatsApp, browsers and other apps that ask you to choose a photo now show Lightbox on the left of the Open window, with every photo in your library ready to pick. It links to your originals, so it takes no extra disk space. Turn it off in Settings › General.
