@@ -96,7 +96,7 @@ Needs Windows 10 or 11, 64-bit. Smart search is off until you turn it on in Sett
 | Key | Does |
 | --- | --- |
 | Space / Enter | Open |
-| ← → | Previous / next |
+| ← → | Previous / next (on a video: back or forward 5 seconds; previous or next once it ends) |
 | . | Favourite |
 | Del | Delete |
 | Ctrl+L | Hide |
